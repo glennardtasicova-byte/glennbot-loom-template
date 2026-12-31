@@ -29,6 +29,8 @@ FIXED_FOLDERS = [
 ]
 
 SCRIPTS_TO_COPY = [
+    "studio_bridge.py",
+    "studio_app.py",
     "intake_form.py",
     "analyze_video.py",
     "loom_engine.py",

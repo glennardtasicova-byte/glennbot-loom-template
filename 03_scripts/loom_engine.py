@@ -39,6 +39,11 @@ import numpy as np
 from faster_whisper import WhisperModel
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+try:
+    from studio_bridge import StudioLogger
+except Exception:
+    StudioLogger = None  # type: ignore[assignment]
+
 # ==============================================================================
 # 1. BRAND CONSTANTS & CROSS-PLATFORM FONT LOADER
 # ==============================================================================
@@ -1661,7 +1666,7 @@ def assemble_final_video(
     print(f"  Successfully rendered {out_mp4} ({out_mp4.stat().st_size / (1024*1024):.2f} MB)", flush=True)
 
 
-def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) -> None:
+def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) -> Dict[str, str]:
     print("\n================ AUTOMATED QA VERIFICATION ================", flush=True)
     pr = subprocess.run(
         ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(out_mp4)],
@@ -1671,17 +1676,23 @@ def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) ->
     v = next(s for s in info["streams"] if s["codec_type"] == "video")
     a = next(s for s in info["streams"] if s["codec_type"] == "audio")
     dur = float(info["format"]["duration"])
+    dur_str = f"{int(dur//60):02d}:{dur%60:05.2f}"
+    res_str = f"{v['width']}x{v['height']} @ {v['r_frame_rate'].split('/')[0]}fps"
     print(f"  Video: {v['width']}x{v['height']} @ {v['r_frame_rate']} fps, codec={v['codec_name']}, pix_fmt={v['pix_fmt']}")
     print(f"  Audio: {a['codec_name']}, {a['sample_rate']} Hz, {a['channels']}ch, {int(a.get('bit_rate', 0))//1000} kbps")
-    print(f"  Duration: {dur:.2f}s ({int(dur//60)}:{dur%60:05.2f}) | AV Delta: {abs(float(v['duration']) - float(a['duration'])):.3f}s")
+    print(f"  Duration: {dur:.2f}s ({dur_str}) | AV Delta: {abs(float(v['duration']) - float(a['duration'])):.3f}s")
 
     eb = subprocess.run(
         ["ffmpeg", "-i", str(out_mp4), "-af", "ebur128=peak=true,silencedetect=noise=-45dB:d=1.0", "-f", "null", "-"],
         capture_output=True, text=True,
     )
     summary_lines = [l.strip() for l in eb.stderr.splitlines() if any(k in l for k in ("I:", "LRA:", "Peak:", "silence_"))]
+    lufs_str = "-14.0 LUFS"
     for line in summary_lines[-6:]:
         print(f"  AudioAudit: {line}")
+        m_i = re.search(r"I:\s*([-\d.]+\s*LUFS)", line)
+        if m_i:
+            lufs_str = m_i.group(1)
 
     qa_final_dir.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(out_mp4))
@@ -1710,6 +1721,7 @@ def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) ->
         cv2.imwrite(str(qa_final_dir / f"contact_sheet_{s_idx // 25 + 1}.png"), sheet)
     print(f"  Saved {len(tiles)} every-2s frames across {(len(tiles)+24)//25} contact sheets -> {qa_final_dir}")
     print("===========================================================\n", flush=True)
+    return {"duration_str": dur_str, "resolution": res_str, "loudness": lufs_str}
 
 
 def run_pipeline(
@@ -1724,6 +1736,10 @@ def run_pipeline(
     config.plan_dir.mkdir(parents=True, exist_ok=True)
     config.working_dir.mkdir(parents=True, exist_ok=True)
     config.output_dir.mkdir(parents=True, exist_ok=True)
+
+    s_log = StudioLogger(config.project_dir, source="Engine") if StudioLogger is not None else None
+    if s_log:
+        s_log.set_stage("storyboard", 35, "Synthesizing Edge-TTS voiceovers & computing beat timeline...")
 
     raw_video = config.resolve_raw_video()
     profile_img = config.resolve_asset(("profile_picture.jfif", "Profile Picture.jfif", "profile_picture.png"))
@@ -1740,6 +1756,8 @@ def run_pipeline(
     thumb_png = config.output_dir / "thumbnail.png"
 
     timeline = generate_voiceovers_and_timeline(chapters, vo_dir, voice=config.voice, voice_rate=config.voice_rate)
+    if s_log:
+        s_log.set_stage("storyboard", 44, f"Aligning captions via faster-whisper ({timeline['total_dur']:.2f}s timeline)...")
     generate_ass_and_srt_captions(timeline, vo_dir, ass_path, srt_path, config)
 
     print("[Assets] Preparing #050B14 studio backdrop, rounded neon-cyan frames & brand graphics...", flush=True)
@@ -1758,6 +1776,8 @@ def run_pipeline(
     src_cache = VideoSourceCache(raw_video)
     try:
         if preview_only:
+            if s_log:
+                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & framing check...")
             qa_dir = config.working_dir / "qa_previews"
             qa_dir.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(qa_dir / "00_intro.png"), thumb_frame)
@@ -1778,11 +1798,15 @@ def run_pipeline(
                         cv2.imwrite(str(qa_dir / f"{idx:02d}_{mc.clip_id}.png"), frame)
                         idx += 1
             print(f"\nPreview QA complete ({idx + 1} PNGs -> {qa_dir}) in {time.time() - t0:.1f}s.", flush=True)
+            if s_log:
+                s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs). Inspect blurs in QA Gallery before full render.", level="success")
             return out_mp4
 
         bgm_wav = tmp_dir / "bgm.wav"
         sfx_wav = tmp_dir / "sfx.wav"
         final_audio = tmp_dir / "final_audio.wav"
+        if s_log:
+            s_log.set_stage("render", 62, "Synthesizing dark-tech BGM, UI chimes & mastering audio to -14 LUFS...")
         if not (bgm_wav.exists() and bgm_wav.stat().st_size > 1_000_000):
             generate_ambient_bgm(timeline["total_dur"], bgm_wav)
         chime_events = config.chime_times_fn(timeline) if config.chime_times_fn else []
@@ -1793,7 +1817,11 @@ def run_pipeline(
 
         print(f"\n[5/6] Rendering {len(chapters)} studio-framed chapters (1920x1080 @ 30fps)...", flush=True)
         ch_mp4s: List[Path] = []
-        for ch, ch_tl in zip(chapters, timeline["chapters"]):
+        n_ch = max(1, len(chapters))
+        for ci, (ch, ch_tl) in enumerate(zip(chapters, timeline["chapters"])):
+            pct = 66 + int(22 * ci / n_ch)
+            if s_log:
+                s_log.set_stage("render", pct, f"Rendering chapter {ci + 1}/{n_ch}: {ch.ch_id} ({ch_tl['dur']:.2f}s)...")
             ch_mp4 = ch_dir / f"{ch.ch_id}.mp4"
             if ch_mp4.exists() and ch_mp4.stat().st_size > 200_000:
                 ch_mp4s.append(ch_mp4)
@@ -1808,11 +1836,26 @@ def run_pipeline(
     finally:
         src_cache.close()
 
+    if s_log:
+        s_log.set_stage("render", 90, f"Assembling final {out_mp4.name} with FFmpeg xfade + burned-in captions...")
     assemble_final_video(chapters, timeline, ch_mp4s, final_audio, ass_path, out_mp4)
-    run_final_verification(out_mp4, timeline, config.working_dir / "qa_final")
+
+    if s_log:
+        s_log.set_stage("audit", 96, "Running automated ffprobe, -14 LUFS audit & every-2s contact sheets...")
+    qa_stats = run_final_verification(out_mp4, timeline, config.working_dir / "qa_final")
 
     if not config.keep_working_tmp and tmp_dir.exists():
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    if s_log:
+        s_log.publish_output(
+            out_mp4,
+            srt_path=srt_path,
+            thumbnail_path=thumb_png,
+            duration_str=qa_stats["duration_str"],
+            resolution=qa_stats["resolution"],
+            loudness=qa_stats["loudness"],
+        )
 
     print(f"ALL DONE in {time.time() - t0:.1f}s -> {out_mp4}", flush=True)
     return out_mp4

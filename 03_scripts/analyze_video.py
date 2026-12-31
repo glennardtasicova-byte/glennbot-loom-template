@@ -23,6 +23,11 @@ from typing import Dict, List, Optional
 import cv2
 import numpy as np
 
+try:
+    from studio_bridge import StudioLogger
+except Exception:
+    StudioLogger = None  # type: ignore[assignment]
+
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 
 
@@ -172,17 +177,31 @@ def main() -> None:
     args = parser.parse_args()
 
     project_dir = Path(args.project_dir).resolve()
+    s_log = StudioLogger(project_dir, source="Analyze") if StudioLogger is not None else None
+    if s_log:
+        s_log.set_stage("analyze", 16, "Probing raw Loom video stream & audio levels...")
+
     raw_video = find_raw_video(project_dir / "01_raw_video", args.video)
     inspect_dir = project_dir / "05_working_files" / "inspect"
     plan_dir = project_dir / "04_captions_and_plan"
     plan_dir.mkdir(parents=True, exist_ok=True)
 
     meta = probe_video(raw_video)
+    if s_log:
+        s_log.update_state(stage="analyze", progress=22, status_text=f"Sampling pixel-grid frames from {raw_video.name}...")
+        s_log.log(
+            f"Detected {raw_video.name}: {meta['width']}x{meta['height']} @ {meta['fps']}fps, "
+            f"{meta['duration_sec']:.1f}s ({meta['size_mb']} MB), silent={meta['likely_silent_screen_recording']}",
+            level="info",
+        )
+
     frames = sample_keyframes(raw_video, inspect_dir, interval_sec=args.interval)
     meta["sampled_frame_count"] = len(frames)
 
     info_json = plan_dir / "video_info.json"
     info_json.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    if s_log:
+        s_log.set_stage("analyze", 30, f"Analysis complete: {len(frames)} pixel-grid frames ready for storyboard & blur mapping.", level="success")
 
     print(f"Analyzed: {raw_video.name}")
     print(f"  Resolution : {meta['width']}x{meta['height']} @ {meta['fps']} fps ({meta['codec']})")

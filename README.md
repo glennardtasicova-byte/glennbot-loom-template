@@ -38,41 +38,32 @@ Make sure `ffmpeg` and `ffprobe` are on your `PATH`, then install Python package
 pip install -r requirements.txt
 ```
 
-### 2. Scaffold a Separate Local Video Workspace (No `.git` Copied)
-Create a clean standalone working directory outside this repository:
+### 2. Launch the All-in-One GlennBot Loom Studio UI (Recommended)
+Run the zero-dependency local web studio from this repo — it stays open across the entire lifecycle (**Target Folder Picker → Raw Video Drop-in → Intake Form → Live Progress & Logs → Built-In Playable 1080p Video Player + Copy Path / Open Folder**):
 
 ```bash
+python 03_scripts/studio_app.py
+```
+
+1. **Tab 1 — Setup & Intake:** Browse or paste a **separate local folder** outside this GitHub repo → click **Initialize 6 Folders** (scaffolds all 6 fixed folders + copies brand assets & scripts without `.git/`) → drop or upload your raw recording into `01_raw_video/` → pick **Full Autopilot** or custom Q2–Q7 options → click **Save & Start Editing**.
+2. **Tab 2 — Live Logs & QA:** Watch real-time progress across all 6 stages, live Antigravity & Python/FFmpeg console logs (`studio_bridge.py`), and the clickable Privacy Blur QA Frame Gallery.
+3. **Tab 3 — Final Video & Export:** Play the rendered `1920x1080 @ 30fps` video right inside the browser (HTTP `206` byte-range streaming), check duration/size/`-14 LUFS` badges, click **Copy Video Path** / **Copy Folder Path**, or click **Open & Highlight Video in Folder**.
+
+### 3. CLI / Scripted Usage (Optional)
+You can also invoke each modular script directly:
+
+```bash
+# Scaffold a separate local video workspace (no .git copied)
 python 03_scripts/scaffold_project.py --target "/path/to/separate/My_Loom_Demo"
-```
 
-This creates all 6 fixed folders, copies `02_brand_assets/` (`profile_picture.jfif` and `cover_photo.jfif`), and copies `intake_form.py`, `analyze_video.py`, and `loom_engine.py` into `<target>/03_scripts/` without copying `.git/`.
-
-### 3. Open the Interactive HTML Intake Form (Drop Video + Pick Preferences)
-Launch the zero-dependency local GlennBot intake UI in your browser:
-
-```bash
-python "<target>/03_scripts/intake_form.py" --project-dir "<target>"
-```
-
-- Click **Open `01_raw_video` Folder** (or drag & drop your recording directly in the form).
-- Choose **Bahala Ka Na (Full Autopilot)** or customize Goal, Audio/VO, Captions, Pacing, Branding, and Privacy Blur notes.
-- Click **Save & Start Editing** — saves `04_captions_and_plan/intake_config.json` and shuts down cleanly.
-
-### 4. Analyze Raw Frames
-Run the automated inspector to probe streams, detect audio/silence, and export pixel-grid keyframes (`05_working_files/inspect/`) for exact cut boundaries and privacy blur boxes:
-
-```bash
+# Analyze raw frames & export pixel-grid keyframes (pushes live logs to Studio UI)
 python "<target>/03_scripts/analyze_video.py" --project-dir "<target>" --interval 2.0
-```
 
-### 5. Build & Render With `loom_engine.py`
-Write a concise `<target>/03_scripts/build_demo.py` defining your `ChapterSpec`, `BeatSpec`, `MicroClip`, `BlurBox`, `IntroSpec`, and `OutroSpec`, then run:
+# Push custom milestones or publish final video to the live Studio UI
+python "<target>/03_scripts/studio_bridge.py" --project-dir "<target>" --stage storyboard --progress 40 --log "Authored edit plan"
 
-```bash
-# Stage A: Preview QA (generates VO/captions + 1-frame PNGs for every blur & scene)
+# Build & render with loom_engine.py (automatically streams progress + publishes video to Tab 3!)
 python "<target>/03_scripts/build_demo.py" --preview-qa
-
-# Stage B: Full 1080p30 Render + automated ffprobe / ebur128 / every-2s contact-sheet audit
 python "<target>/03_scripts/build_demo.py" --full
 ```
 
