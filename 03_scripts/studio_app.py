@@ -18,19 +18,21 @@ lifecycle in one browser tab (zero external dependencies, zero paid APIs):
       analyze_video.py output, Whisper alignment, and loom_engine.py render logs
     - Live QA Preview & Contact Sheet gallery (inspect privacy blurs right in the UI)
 
-  Phase 3 — Final Playable Video & Delivery:
-    - Built-in HTML5 <video controls> player with HTTP 206 Partial Content byte-range
-      streaming (smooth 1080p scrubbing & seeking) + branded thumbnail poster
+  Phase 3 — Final Playable Video, Delivery & "+ Edit New Video" Loop:
+    - Built-in HTML5 <video controls> player backed by HTTP/1.1 + HEAD + chunked
+      HTTP 206 Partial Content byte-range streaming (instant 1080p playback & seeking)
+      plus automatic browser-safe H.264/yuv420p compatibility fallback
     - Metrics badges (Duration, Resolution, File Size, Integrated Loudness)
-    - 1-click "Copy Video Path", "Copy Folder Path", "Open & Select in Folder",
-      "Download .srt Captions", and "Stop Studio Server"
+    - 1-click "Play / Pause", "Open in System Player", "Copy Video Path",
+      "Copy Folder Path", "Open & Highlight Video in Folder", "Download .srt",
+      and "+ Edit New Video" (resets session to Step 1 & reloads HTML for the next video!)
 
 Usage:
   # 1. Start persistent Studio server (auto-opens browser)
   python -u 03_scripts/studio_app.py [--project-dir "/path/to/optional/folder"]
 
-  # 2. Optional companion waiter (blocks cleanly until user clicks Save & Start Editing)
-  python -u 03_scripts/studio_app.py --wait-intake
+  # 2. Companion waiter (blocks cleanly until user submits a new intake)
+  python -u 03_scripts/studio_app.py --wait-intake [--after-submission 0]
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -64,6 +66,7 @@ from studio_bridge import StudioLogger  # noqa: E402
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 DEFAULT_SESSION_FILE = Path(tempfile.gettempdir()) / "glennbot_loom_studio_session.json"
+MAX_OPEN_RANGE_CHUNK = 4 * 1024 * 1024  # 4 MB cap on open-ended Range: bytes=X- for instant browser seek
 
 
 def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
@@ -181,18 +184,22 @@ def discover_qa_images(project_dir: Optional[Path]) -> List[Dict[str, str]]:
 
 
 def detect_final_output_fallback(project_dir: Optional[Path]) -> Optional[Dict[str, Any]]:
-    """Auto-detect an existing rendered .mp4 inside 06_final_output/ even if not manually published."""
     if project_dir is None:
         return None
     out_dir = project_dir / "06_final_output"
     if not out_dir.is_dir():
         return None
-    mp4s = sorted([p for p in out_dir.iterdir() if p.is_file() and p.suffix.lower() == ".mp4"], key=lambda x: x.stat().st_mtime, reverse=True)
+    mp4s = sorted(
+        [p for p in out_dir.iterdir() if p.is_file() and p.suffix.lower() == ".mp4"],
+        key=lambda x: x.stat().st_mtime,
+        reverse=True,
+    )
     if not mp4s:
         return None
     vp = mp4s[0]
     srt = vp.with_suffix(".srt")
     thumb = out_dir / "thumbnail.png"
+    st = vp.stat()
     return {
         "video_path": str(vp.resolve()),
         "video_name": vp.name,
@@ -201,9 +208,57 @@ def detect_final_output_fallback(project_dir: Optional[Path]) -> Optional[Dict[s
         "thumbnail_path": str(thumb.resolve()) if thumb.exists() else None,
         "duration_str": "—",
         "resolution": "1920x1080 @ 30fps",
-        "size_mb": round(vp.stat().st_size / (1024 * 1024), 2),
+        "size_mb": round(st.st_size / (1024 * 1024), 2),
+        "mtime": int(st.st_mtime),
         "loudness": "-14.0 LUFS",
     }
+
+
+def ensure_browser_playable_mp4(video_path: Path, project_dir: Optional[Path], cache: Dict[str, Any]) -> Path:
+    """
+    Verify the video uses browser-decodable H.264 yuv420p. If a custom script wrote
+    an unsupported codec (e.g., OpenCV mp4v), automatically create a cached H.264
+    +faststart copy in 05_working_files/browser_preview.mp4 so HTML5 <video> always plays!
+    """
+    if not video_path.is_file():
+        return video_path
+    st = video_path.stat()
+    sig = f"{video_path.resolve()}|{st.st_size}|{int(st.st_mtime)}"
+    if cache.get("sig") == sig and cache.get("path") and Path(cache["path"]).is_file():
+        return Path(cache["path"])
+
+    playable = video_path
+    try:
+        pr = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", str(video_path)],
+            capture_output=True, text=True, check=True,
+        )
+        streams = json.loads(pr.stdout).get("streams", [])
+        if streams:
+            codec = streams[0].get("codec_name", "")
+            pix = streams[0].get("pix_fmt", "")
+            if codec != "h264" or pix != "yuv420p":
+                preview_dir = (project_dir / "05_working_files") if project_dir else video_path.parent
+                preview_dir.mkdir(parents=True, exist_ok=True)
+                preview_mp4 = preview_dir / "browser_preview_h264.mp4"
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-v", "error", "-i", str(video_path),
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                        "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                        str(preview_mp4),
+                    ],
+                    check=True,
+                )
+                if preview_mp4.is_file() and preview_mp4.stat().st_size > 1000:
+                    playable = preview_mp4
+    except Exception:
+        playable = video_path
+
+    cache["sig"] = sig
+    cache["path"] = str(playable)
+    return playable
 
 
 HTML_PAGE = r"""<!DOCTYPE html>
@@ -266,7 +321,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     }
     h1 { margin: 0; font-size: 21px; font-weight: 800; }
     .header-sub { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
-    .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .header-right { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
     .pill {
       display: inline-flex; align-items: center; gap: 8px;
       padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
@@ -277,10 +332,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .dot.amber { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
 
     /* Navigation Tabs */
-    .tabs {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
-      margin-bottom: 18px;
-    }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 18px; }
     .tab-btn {
       cursor: pointer; border: 1px solid var(--border);
       background: rgba(11, 19, 36, 0.85); color: var(--sub);
@@ -335,6 +387,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .btn.secondary:hover:not(:disabled) { border-color: var(--cyan); color: var(--text); }
     .btn.emerald { border-color: rgba(16, 185, 129, 0.7); background: rgba(16, 185, 129, 0.16); color: var(--text); }
     .btn.emerald:hover:not(:disabled) { background: rgba(16, 185, 129, 0.28); }
+    .btn.primary-grad {
+      border: none; color: #050B14; font-weight: 800;
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      box-shadow: 0 0 20px rgba(0, 240, 255, 0.30);
+    }
+    .btn.primary-grad:hover { box-shadow: 0 0 28px rgba(0, 240, 255, 0.50); }
     .btn.danger { border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.12); color: #FCA5A5; }
     .btn.danger:hover { background: rgba(239, 68, 68, 0.24); }
 
@@ -401,10 +459,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       height: 12px; border-radius: 999px; background: rgba(5, 11, 20, 0.9);
       border: 1px solid var(--border); overflow: hidden; margin-bottom: 8px;
     }
-    .big-progress-fill {
-      height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--emerald));
-      transition: width 0.35s ease;
-    }
+    .big-progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.35s ease; }
     .console {
       background: #030710; border: 1px solid rgba(0, 240, 255, 0.24); border-radius: 12px;
       height: 360px; overflow-y: auto; padding: 14px;
@@ -431,16 +486,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     /* Video Player Delivery */
     .video-shell {
-      border-radius: 16px; overflow: hidden; border: 2px solid rgba(0, 240, 255, 0.55);
+      position: relative; border-radius: 16px; overflow: hidden;
+      border: 2px solid rgba(0, 240, 255, 0.55);
       box-shadow: 0 22px 54px rgba(0, 0, 0, 0.65), 0 0 36px rgba(0, 240, 255, 0.16);
       background: #000;
     }
-    .video-shell video { width: 100%; display: block; max-height: 540px; background: #000; }
-    .metrics-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 16px 0; }
-    .metric-box {
-      background: rgba(5, 11, 20, 0.85); border: 1px solid var(--border); border-radius: 11px;
-      padding: 11px 14px;
+    .video-shell video { width: 100%; aspect-ratio: 16 / 9; display: block; max-height: 540px; background: #000; }
+    .player-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      margin-top: 12px; padding: 10px 14px; border-radius: 10px;
+      background: rgba(5, 11, 20, 0.85); border: 1px solid var(--border);
+      font-size: 12.8px; color: var(--sub);
     }
+    .metrics-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 14px 0; }
+    .metric-box { background: rgba(5, 11, 20, 0.85); border: 1px solid var(--border); border-radius: 11px; padding: 11px 14px; }
     .metric-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
     .metric-val { font-size: 16px; font-weight: 800; color: var(--cyan); margin-top: 3px; }
     .path-copy-box {
@@ -495,6 +554,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="header-right">
         <div class="pill"><span class="dot cyan" id="phaseDot"></span><span id="phasePillText">Phase: Setup &amp; Intake</span></div>
+        <button type="button" class="btn primary-grad" id="headerNewVideoBtn" title="Reset UI to Step 1 and edit another video">+ Edit New Video</button>
         <button type="button" class="btn danger" id="shutdownBtn" title="Stop local Studio server">Stop Server</button>
       </div>
     </div>
@@ -515,13 +575,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <!-- ==================== TAB 1: SETUP & INTAKE ==================== -->
     <div class="tab-pane active" id="pane-setup">
-      <!-- Target Folder Card -->
       <div class="card highlight">
         <div class="card-head">
           <div class="card-title"><span class="step-badge">Step 1</span> Target Local Video Project Folder</div>
           <div class="pill"><span class="dot amber" id="folderDot"></span><span id="folderStatusBadge">Not Initialized</span></div>
         </div>
-        <p class="card-desc">Choose a <strong>separate local folder</strong> outside your GitHub repo (e.g., <code>C:\Users\...\Videos\SYS05_Demo</code>). Clicking <strong>Initialize 6 Folders</strong> scaffolds all fixed folders, copies Profile/Cover brand assets, and copies the reusable scripts without touching Git.</p>
+        <p class="card-desc">Choose a <strong>separate local folder</strong> outside your GitHub repo (e.g., <code>C:\Users\...\Videos\SYS05_Demo</code>). Clicking <strong>Initialize 6 Folders</strong> creates all fixed folders, copies brand assets, and copies scripts cleanly without touching Git.</p>
         <div class="input-row">
           <input type="text" id="targetDirInput" class="mono" placeholder="Paste or browse a separate local folder path..." />
           <button type="button" class="btn secondary" id="browseFolderBtn">Browse Folder...</button>
@@ -532,7 +591,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- Raw Video Drop-in Card -->
       <div class="card highlight">
         <div class="card-head">
           <div class="card-title"><span class="step-badge">Step 2</span> Raw Loom Video in <code>01_raw_video/</code></div>
@@ -555,7 +613,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
 
       <form id="intakeForm">
-        <!-- Q1 Autopilot -->
         <div class="card highlight">
           <div class="card-head">
             <div class="card-title"><span class="step-badge green">Q1</span> Bahala na ba ako sa buong editing? (Full Autopilot Switch)</div>
@@ -653,7 +710,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="tab-pane" id="pane-logs">
       <div class="card highlight">
         <div class="card-head">
-          <div class="card-title"><span class="step-badge cyan">Live Pipeline</span> Real-Time Build Progress</div>
+          <div class="card-title"><span class="step-badge">Live Pipeline</span> Real-Time Build Progress</div>
           <span style="font-size:14px; font-weight:800; color:var(--cyan);" id="pctLabel">0%</span>
         </div>
         <div class="stepper" id="stepper">
@@ -693,17 +750,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="tab-pane" id="pane-video">
       <div class="card" id="videoPendingCard">
         <div class="card-title" style="margin-bottom:8px;"><span class="step-badge">Pending</span> Final Video Not Rendered Yet</div>
-        <p class="card-desc" style="margin:0;">Once Antigravity finishes rendering and auditing your 1080p30 Loom video in <code>06_final_output/</code>, the playable video player and Copy Path / Open Folder buttons will appear right here automatically.</p>
+        <p class="card-desc" style="margin:0;">Once Antigravity finishes rendering and auditing your 1080p30 Loom video in <code>06_final_output/</code>, the playable video player and Copy Path / Open Folder / Edit New Video buttons will appear right here automatically.</p>
       </div>
 
       <div class="card emerald-glow" id="videoReadyCard" style="display:none;">
         <div class="card-head">
           <div class="card-title"><span class="step-badge green">Ready</span> <span id="finalVideoTitle">Polished Loom Video</span></div>
-          <div class="pill"><span class="dot"></span>Verified 1080p30 • Ready to Share</div>
+          <div class="btn-row">
+            <button type="button" class="btn primary-grad" id="editNewVideoBtn">+ Edit New Video</button>
+          </div>
         </div>
 
         <div class="video-shell">
-          <video id="finalPlayer" controls playsinline preload="metadata"></video>
+          <video id="finalPlayer" controls playsinline preload="auto"></video>
+        </div>
+
+        <div class="player-bar">
+          <span id="playerReadyStatus">Loading playable video stream...</span>
+          <div class="btn-row">
+            <button type="button" class="btn emerald" id="playPauseBtn">Play Video</button>
+            <button type="button" class="btn secondary" id="openSystemPlayerBtn">Open in System Player</button>
+          </div>
         </div>
 
         <div class="metrics-row">
@@ -739,10 +806,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
       logCursor: 0,
       allLogs: [],
       lastPhase: "intake",
-      loadedVideoPath: "",
+      loadedVideoKey: "",
       outputMeta: null,
       qaSig: "",
-      submitted: false,
+      pollFailures: 0,
     };
 
     function toast(msg) {
@@ -781,6 +848,61 @@ HTML_PAGE = r"""<!DOCTYPE html>
       }
       toast(label + " copied to clipboard!");
     }
+
+    async function startNewVideoWorkflow() {
+      showError("");
+      try {
+        const res = await fetch("/api/new-video", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (!res.ok) { showError("Could not reset Studio for a new video."); return; }
+        toast("Resetting Studio for a new video...");
+        window.location.reload();
+      } catch (e) {
+        showError("Studio server disconnected. Re-launch studio_app.py to start a new video.");
+      }
+    }
+
+    document.getElementById("headerNewVideoBtn").addEventListener("click", startNewVideoWorkflow);
+    document.getElementById("editNewVideoBtn").addEventListener("click", startNewVideoWorkflow);
+
+    // Video player event bindings for guaranteed playback feedback
+    const vidEl = document.getElementById("finalPlayer");
+    const playPauseBtn = document.getElementById("playPauseBtn");
+    const playerStatus = document.getElementById("playerReadyStatus");
+
+    vidEl.addEventListener("loadedmetadata", () => {
+      const d = vidEl.duration || 0;
+      const m = Math.floor(d / 60);
+      const s = (d % 60).toFixed(1).padStart(4, "0");
+      playerStatus.innerHTML = `<strong style="color:var(--emerald)">&#10003; Playable 1080p stream loaded</strong> (${vidEl.videoWidth}x${vidEl.videoHeight}, ${m}:${s})`;
+    });
+    vidEl.addEventListener("play", () => { playPauseBtn.textContent = "Pause Video"; });
+    vidEl.addEventListener("pause", () => { playPauseBtn.textContent = "Play Video"; });
+    vidEl.addEventListener("ended", () => { playPauseBtn.textContent = "Replay Video"; });
+    vidEl.addEventListener("error", () => {
+      const code = vidEl.error ? vidEl.error.code : "unknown";
+      playerStatus.innerHTML = `<strong style="color:#FCA5A5">Playback error (code ${code})</strong> — click <em>Open in System Player</em> or refresh.`;
+    });
+
+    playPauseBtn.addEventListener("click", async () => {
+      try {
+        if (vidEl.paused) await vidEl.play();
+        else vidEl.pause();
+      } catch (e) {
+        playerStatus.textContent = "Click the video controls directly or use Open in System Player.";
+      }
+    });
+
+    document.getElementById("openSystemPlayerBtn").addEventListener("click", async () => {
+      await fetch("/api/open-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: "play_video" }),
+      });
+    });
 
     function syncOptionStyles() {
       document.querySelectorAll(".opt").forEach((lbl) => {
@@ -846,11 +968,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
           body: JSON.stringify({ initial_dir: document.getElementById("targetDirInput").value.trim() }),
         });
         const data = await res.json();
-        if (data.path) {
-          document.getElementById("targetDirInput").value = data.path;
-        } else if (data.error) {
-          showError(data.error);
-        }
+        if (data.path) document.getElementById("targetDirInput").value = data.path;
+        else if (data.error) showError(data.error);
       } finally {
         btn.disabled = false; btn.textContent = "Browse Folder...";
       }
@@ -867,8 +986,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       });
       const data = await res.json();
       if (!res.ok) { showError(data.error || "Could not initialize folder."); return; }
-      app.logCursor = 0;
-      app.allLogs = [];
+      app.logCursor = 0; app.allLogs = []; app.loadedVideoKey = "";
       document.getElementById("logConsole").innerHTML = "";
       toast("6 fixed folders & brand assets ready!");
       pollState();
@@ -879,7 +997,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
     });
     document.getElementById("refreshBtn").addEventListener("click", pollState);
 
-    // Drag & drop upload
     const dz = document.getElementById("dropzone");
     const fi = document.getElementById("fileInput");
     dz.addEventListener("click", () => { if (!app.scaffolded) { showError("Initialize your Target Project Folder (Step 1) first."); return; } fi.click(); });
@@ -936,7 +1053,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
       });
       const data = await res.json();
       if (!res.ok) { showError(data.error || "Submit failed."); return; }
-      app.submitted = true;
       toast("Intake saved! Antigravity is starting now...");
       switchTab("logs");
       pollState();
@@ -946,13 +1062,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const txt = app.allLogs.map((l) => `[${l.ts}] [${l.source}] ${l.msg}`).join("\n");
       copyText(txt || "No logs yet.", "Console logs");
     });
-
-    document.getElementById("copyVideoPathBtn").addEventListener("click", () => {
-      if (app.outputMeta) copyText(app.outputMeta.video_path, "Video file path");
-    });
-    document.getElementById("copyFolderPathBtn").addEventListener("click", () => {
-      if (app.outputMeta) copyText(app.outputMeta.output_dir, "Output folder path");
-    });
+    document.getElementById("copyVideoPathBtn").addEventListener("click", () => { if (app.outputMeta) copyText(app.outputMeta.video_path, "Video file path"); });
+    document.getElementById("copyFolderPathBtn").addEventListener("click", () => { if (app.outputMeta) copyText(app.outputMeta.output_dir, "Output folder path"); });
     document.getElementById("openOutputSelectBtn").addEventListener("click", async () => {
       await fetch("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "output_select" }) });
     });
@@ -986,8 +1097,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     function renderStepper(stage, phase) {
       const idx = STAGE_ORDER.indexOf(stage);
       document.querySelectorAll("#stepper .step-item").forEach((el) => {
-        const s = el.getAttribute("data-stage");
-        const si = STAGE_ORDER.indexOf(s);
+        const si = STAGE_ORDER.indexOf(el.getAttribute("data-stage"));
         el.classList.remove("active", "done");
         if (phase === "completed" || (idx >= 0 && si < idx)) el.classList.add("done");
         else if (si === idx) el.classList.add("active");
@@ -1027,12 +1137,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
       document.getElementById("finalVideoPathCode").textContent = out.video_path;
       document.getElementById("downloadSrtBtn").style.display = out.srt_path ? "inline-flex" : "none";
 
-      if (app.loadedVideoPath !== out.video_path) {
-        app.loadedVideoPath = out.video_path;
-        const vid = document.getElementById("finalPlayer");
-        if (out.thumbnail_path) vid.poster = "/media/thumbnail?t=" + Date.now();
-        vid.src = "/media/video?t=" + Date.now();
-        vid.load();
+      const key = `${out.video_path}|${out.published_at || ""}|${out.size_mb || 0}|${out.mtime || 0}`;
+      if (app.loadedVideoKey !== key) {
+        app.loadedVideoKey = key;
+        const ts = Date.now();
+        playerStatus.textContent = "Loading playable 1080p stream...";
+        if (out.thumbnail_path) vidEl.poster = "/media/thumbnail?t=" + ts;
+        vidEl.innerHTML = "";
+        const srcEl = document.createElement("source");
+        srcEl.src = "/media/video?t=" + ts;
+        srcEl.type = "video/mp4";
+        vidEl.appendChild(srcEl);
+        vidEl.load();
       }
     }
 
@@ -1040,6 +1156,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       try {
         const res = await fetch("/api/state?since=" + app.logCursor);
         const data = await res.json();
+        app.pollFailures = 0;
 
         app.projectDir = data.project_dir || "";
         app.scaffolded = Boolean(data.is_scaffolded);
@@ -1053,17 +1170,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
           ? `Workspace: ${app.projectDir}`
           : "Select or initialize a separate local video folder to begin";
 
-        // Folder status
         document.getElementById("folderDot").className = app.scaffolded ? "dot" : "dot amber";
         document.getElementById("folderStatusBadge").textContent = app.scaffolded ? "6 Folders + Assets Ready" : "Not Initialized";
-        const fs = document.getElementById("folderStrip");
-        fs.classList.toggle("ready", app.scaffolded);
+        document.getElementById("folderStrip").classList.toggle("ready", app.scaffolded);
         document.getElementById("folderStripText").innerHTML = app.scaffolded
           ? `<strong>&#10003; Workspace ready:</strong> <code>${data.raw_dir}</code> &bull; Brand assets: ${data.brand_assets.profile_picture && data.brand_assets.cover_photo ? "Profile &amp; Cover OK" : "Check 02_brand_assets/"}`
           : "Enter or browse a separate local folder, then click <strong>Initialize 6 Folders</strong>.";
         document.getElementById("openRawBtn").disabled = !app.scaffolded;
 
-        // Video status
         const vs = document.getElementById("videoStatus");
         const vt = document.getElementById("videoStatusText");
         const sw = document.getElementById("videoSelectWrap");
@@ -1085,11 +1199,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
           vt.innerHTML = app.scaffolded
             ? "Waiting for a raw video inside <code>01_raw_video/</code>..."
             : "Initialize a project folder first, then place your raw recording in <code>01_raw_video/</code>.";
-          sw.style.display = "none";
-          sel.innerHTML = "";
+          sw.style.display = "none"; sel.innerHTML = "";
         }
 
-        // Studio build state & logs
         const st = data.studio_state || {};
         const phase = st.phase || "intake";
         const pct = st.progress || 0;
@@ -1104,12 +1216,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
         const pDot = document.getElementById("phaseDot");
         const pTxt = document.getElementById("phasePillText");
         if (phase === "completed") {
-          pDot.className = "dot"; pTxt.textContent = "Phase: Ready & Verified";
+          pDot.className = "dot"; pTxt.textContent = "Phase: Ready & Playable";
           document.getElementById("tabBtnSetup").classList.add("done");
           document.getElementById("tabBtnLogs").classList.add("done");
           document.getElementById("tabBtnVideo").classList.add("done");
           if (app.lastPhase !== "completed") {
-            toast("Final video ready! Switched to playback tab.");
+            toast("Final video ready! Switched to playable preview.");
             switchTab("video");
           }
         } else if (phase === "running") {
@@ -1123,7 +1235,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
         app.lastPhase = phase;
         updateSubmitState();
       } catch (e) {
-        // Ignore polling errors on shutdown
+        app.pollFailures += 1;
+        if (app.pollFailures >= 4) {
+          document.getElementById("phaseDot").className = "dot amber";
+          document.getElementById("phasePillText").textContent = "Server Disconnected";
+          showError("Local Studio server is not running. Re-launch studio_app.py to stream video playback or start a new edit.");
+        }
       }
     }
 
@@ -1147,11 +1264,13 @@ def run_studio_server(
         "project_dir": initial_project_dir.resolve() if initial_project_dir else None,
         "intake_submitted": False,
         "intake_config_path": None,
+        "run_id": 1,
+        "submission_id": 0,
         "url": "",
         "pid": os.getpid(),
     }
+    video_cache: Dict[str, Any] = {}
 
-    # If initial project dir was supplied, make sure it isn't inside template repo
     if state["project_dir"] is not None and is_inside_template_repo(state["project_dir"]):
         state["project_dir"] = None
 
@@ -1159,6 +1278,8 @@ def run_studio_server(
         _atomic_write_json(session_file, {
             "url": state["url"],
             "pid": state["pid"],
+            "run_id": state["run_id"],
+            "submission_id": state["submission_id"],
             "project_dir": str(state["project_dir"]) if state["project_dir"] else None,
             "intake_submitted": state["intake_submitted"],
             "intake_config_path": state["intake_config_path"],
@@ -1187,10 +1308,16 @@ def run_studio_server(
         if lg is not None:
             st = lg.read_state()
             if st.get("output"):
-                return st["output"]
+                out = dict(st["output"])
+                vp = Path(out["video_path"]) if out.get("video_path") else None
+                if vp and vp.is_file():
+                    out["mtime"] = int(vp.stat().st_mtime)
+                return out
         return detect_final_output_fallback(state["project_dir"])
 
     class StudioHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, format: str, *args) -> None:
             return
 
@@ -1200,10 +1327,19 @@ def run_studio_server(
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
 
-        def _stream_file_with_range(self, file_path: Path, content_type: str, download_name: Optional[str] = None) -> None:
+        def _stream_file_with_range(
+            self,
+            file_path: Path,
+            content_type: str,
+            *,
+            head_only: bool = False,
+            download_name: Optional[str] = None,
+            cap_open_range: bool = False,
+        ) -> None:
             if not file_path.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
@@ -1218,29 +1354,39 @@ def run_studio_server(
                     s_str, e_str = m.group(1), m.group(2)
                     if s_str:
                         start = int(s_str)
-                    if e_str:
-                        end = int(e_str)
-                    elif not s_str:
-                        start = max(0, file_size - int(e_str))
-                    end = min(end, file_size - 1)
+                        if e_str:
+                            end = min(int(e_str), file_size - 1)
+                        elif cap_open_range:
+                            end = min(start + MAX_OPEN_RANGE_CHUNK - 1, file_size - 1)
+                        else:
+                            end = file_size - 1
+                    elif e_str:
+                        suffix = int(e_str)
+                        start = max(0, file_size - suffix)
+                        end = file_size - 1
                     if start > end or start >= file_size:
                         self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                         self.send_header("Content-Range", f"bytes */{file_size}")
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
                         self.end_headers()
                         return
                     status = HTTPStatus.PARTIAL_CONTENT
 
-            length = end - start + 1
+            length = max(0, end - start + 1) if file_size > 0 else 0
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(length))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
             if status == HTTPStatus.PARTIAL_CONTENT:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             if download_name:
                 self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
             self.end_headers()
+            if head_only or length == 0:
+                return
 
             try:
                 with open(file_path, "rb") as f:
@@ -1255,7 +1401,7 @@ def run_studio_server(
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
-        def do_GET(self) -> None:
+        def _handle_media_or_page(self, head_only: bool = False) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
 
@@ -1264,8 +1410,11 @@ def run_studio_server(
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(body)
+                if not head_only:
+                    self.wfile.write(body)
                 return
 
             if path == "/assets/profile_picture":
@@ -1274,37 +1423,7 @@ def run_studio_server(
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
                 ctype = "image/png" if asset.suffix.lower() == ".png" else "image/jpeg"
-                self._stream_file_with_range(asset, ctype)
-                return
-
-            if path == "/api/state":
-                qs = parse_qs(parsed.query)
-                try:
-                    since = max(0, int(qs.get("since", ["0"])[0]))
-                except ValueError:
-                    since = 0
-
-                pdir: Optional[Path] = state["project_dir"]
-                raw_dir = (pdir / "01_raw_video") if pdir else None
-                lg = current_logger()
-                st_obj = lg.read_state() if lg else {"phase": "intake", "stage": "intake", "progress": 0, "status_text": "Waiting for target folder..."}
-                logs = lg.read_events(since=since) if lg else []
-                fallback_out = detect_final_output_fallback(pdir) if not st_obj.get("output") else None
-
-                self._send_json({
-                    "project_dir": str(pdir) if pdir else "",
-                    "is_scaffolded": is_project_scaffolded(pdir),
-                    "raw_dir": str(raw_dir) if raw_dir else "",
-                    "videos": list_raw_videos(raw_dir) if raw_dir else [],
-                    "brand_assets": {
-                        "profile_picture": find_brand_asset(("profile_picture.jfif", "Profile Picture.jfif", "profile_picture.png")) is not None,
-                        "cover_photo": find_brand_asset(("cover_photo.jfif", "Cover Photo.jfif", "cover_photo.png")) is not None,
-                    },
-                    "studio_state": st_obj,
-                    "fallback_output": fallback_out,
-                    "logs": logs,
-                    "qa_previews": discover_qa_images(pdir),
-                })
+                self._stream_file_with_range(asset, ctype, head_only=head_only)
                 return
 
             if path == "/media/video":
@@ -1312,7 +1431,8 @@ def run_studio_server(
                 if not out or not out.get("video_path"):
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
-                self._stream_file_with_range(Path(out["video_path"]), "video/mp4")
+                playable = ensure_browser_playable_mp4(Path(out["video_path"]), state["project_dir"], video_cache)
+                self._stream_file_with_range(playable, "video/mp4", head_only=head_only, cap_open_range=True)
                 return
 
             if path == "/media/thumbnail":
@@ -1320,7 +1440,7 @@ def run_studio_server(
                 if not out or not out.get("thumbnail_path"):
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
-                self._stream_file_with_range(Path(out["thumbnail_path"]), "image/png")
+                self._stream_file_with_range(Path(out["thumbnail_path"]), "image/png", head_only=head_only)
                 return
 
             if path == "/media/srt":
@@ -1329,7 +1449,7 @@ def run_studio_server(
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
                 srt_p = Path(out["srt_path"])
-                self._stream_file_with_range(srt_p, "text/plain; charset=utf-8", download_name=srt_p.name)
+                self._stream_file_with_range(srt_p, "text/plain; charset=utf-8", head_only=head_only, download_name=srt_p.name)
                 return
 
             if path.startswith("/media/qa/"):
@@ -1348,10 +1468,52 @@ def run_studio_server(
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
                 ctype = mimetypes.guess_type(img_p.name)[0] or "image/png"
-                self._stream_file_with_range(img_p, ctype)
+                self._stream_file_with_range(img_p, ctype, head_only=head_only)
+                return
+
+            if path == "/api/state" and not head_only:
+                qs = parse_qs(parsed.query)
+                try:
+                    since = max(0, int(qs.get("since", ["0"])[0]))
+                except ValueError:
+                    since = 0
+
+                pdir: Optional[Path] = state["project_dir"]
+                raw_dir = (pdir / "01_raw_video") if pdir else None
+                lg = current_logger()
+                st_obj = lg.read_state() if lg else {"phase": "intake", "stage": "intake", "progress": 0, "status_text": "Waiting for target folder..."}
+                logs = lg.read_events(since=since) if lg else []
+                fallback_out = detect_final_output_fallback(pdir) if not st_obj.get("output") else None
+                if st_obj.get("output") and st_obj["output"].get("video_path"):
+                    vp = Path(st_obj["output"]["video_path"])
+                    if vp.is_file():
+                        st_obj["output"]["mtime"] = int(vp.stat().st_mtime)
+
+                self._send_json({
+                    "run_id": state["run_id"],
+                    "submission_id": state["submission_id"],
+                    "project_dir": str(pdir) if pdir else "",
+                    "is_scaffolded": is_project_scaffolded(pdir),
+                    "raw_dir": str(raw_dir) if raw_dir else "",
+                    "videos": list_raw_videos(raw_dir) if raw_dir else [],
+                    "brand_assets": {
+                        "profile_picture": find_brand_asset(("profile_picture.jfif", "Profile Picture.jfif", "profile_picture.png")) is not None,
+                        "cover_photo": find_brand_asset(("cover_photo.jfif", "Cover Photo.jfif", "cover_photo.png")) is not None,
+                    },
+                    "studio_state": st_obj,
+                    "fallback_output": fallback_out,
+                    "logs": logs,
+                    "qa_previews": discover_qa_images(pdir),
+                })
                 return
 
             self.send_error(HTTPStatus.NOT_FOUND)
+
+        def do_HEAD(self) -> None:
+            self._handle_media_or_page(head_only=True)
+
+        def do_GET(self) -> None:
+            self._handle_media_or_page(head_only=False)
 
         def do_POST(self) -> None:
             path = urlparse(self.path).path
@@ -1359,6 +1521,16 @@ def run_studio_server(
             def read_json() -> Dict[str, Any]:
                 clen = int(self.headers.get("Content-Length", "0"))
                 return json.loads(self.rfile.read(clen).decode("utf-8")) if clen > 0 else {}
+
+            if path == "/api/new-video":
+                state["project_dir"] = None
+                state["intake_submitted"] = False
+                state["intake_config_path"] = None
+                state["run_id"] += 1
+                video_cache.clear()
+                write_session()
+                self._send_json({"ok": True, "run_id": state["run_id"], "submission_id": state["submission_id"]})
+                return
 
             if path == "/api/browse-folder":
                 body = read_json()
@@ -1385,6 +1557,7 @@ def run_studio_server(
                     state["project_dir"] = target
                     state["intake_submitted"] = False
                     state["intake_config_path"] = None
+                    video_cache.clear()
                     lg = StudioLogger(target, source="Studio")
                     lg.update_state(phase="intake", stage="intake", progress=5, status_text=f"Workspace initialized at {target.name}")
                     lg.log(f"Scaffolded fixed 6-folder workspace -> {target}", level="success")
@@ -1401,6 +1574,14 @@ def run_studio_server(
                     self._send_json({"error": "No active project folder."}, HTTPStatus.BAD_REQUEST)
                     return
                 tgt = body.get("target", "raw")
+                if tgt == "play_video":
+                    out = current_output_meta()
+                    if out and out.get("video_path") and Path(out["video_path"]).is_file():
+                        ok = open_in_file_manager(Path(out["video_path"]), select_file=False)
+                        self._send_json({"opened": ok, "path": out["video_path"]})
+                        return
+                    self._send_json({"error": "No rendered video available yet."}, HTTPStatus.NOT_FOUND)
+                    return
                 if tgt == "output_select":
                     out = current_output_meta()
                     if out and out.get("video_path") and Path(out["video_path"]).is_file():
@@ -1456,8 +1637,10 @@ def run_studio_server(
                 if not (raw_dir / chosen).exists():
                     chosen = videos[0]["name"]
 
+                state["submission_id"] += 1
                 saved = {
                     "submitted_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "submission_id": state["submission_id"],
                     "project_dir": str(pdir),
                     "project_name": pdir.name,
                     "raw_video_filename": chosen,
@@ -1480,17 +1663,17 @@ def run_studio_server(
                     phase="running",
                     stage="analyze",
                     progress=12,
-                    status_text=f"Intake submitted ({chosen}) — waking Antigravity to analyze & edit...",
+                    status_text=f"Intake #{state['submission_id']} submitted ({chosen}) — waking Antigravity...",
                 )
                 lg.log(
-                    f"Intake submitted: video={chosen} | autopilot={saved['autopilot']} | goal={saved['video_goal']} | audio={saved['audio_mode']} | pacing={saved['pacing_mode']}",
+                    f"Intake #{state['submission_id']} submitted: video={chosen} | autopilot={saved['autopilot']} | goal={saved['video_goal']} | audio={saved['audio_mode']} | pacing={saved['pacing_mode']}",
                     level="success",
                 )
 
                 state["intake_submitted"] = True
                 state["intake_config_path"] = str(config_out)
                 write_session()
-                self._send_json({"ok": True, "config_path": str(config_out), "saved": saved})
+                self._send_json({"ok": True, "submission_id": state["submission_id"], "config_path": str(config_out), "saved": saved})
                 return
 
             if path == "/api/shutdown":
@@ -1509,7 +1692,7 @@ def run_studio_server(
     print(f"STUDIO_SESSION: {session_file}", flush=True)
     if state["project_dir"]:
         print(f"INITIAL_PROJECT_DIR: {state['project_dir']}", flush=True)
-    print("GlennBot Loom Studio server running (stays open through Intake -> Live Logs -> Final Video)...", flush=True)
+    print("GlennBot Loom Studio server running (stays open across Intake -> Live Logs -> Playable Video -> Edit New Video)...", flush=True)
 
     if open_browser:
         threading.Timer(0.25, lambda: webbrowser.open(state["url"])).start()
@@ -1524,17 +1707,19 @@ def run_studio_server(
     return 0
 
 
-def wait_for_intake(session_file: Path, timeout_sec: int = 1800) -> int:
-    """Wait passively until studio_app.py records intake_submitted=True, then print paths and exit 0."""
+def wait_for_intake(session_file: Path, after_submission: int = 0, timeout_sec: int = 1800) -> int:
+    """Wait passively until studio_app.py records a fresh intake (submission_id > after_submission)."""
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
         if session_file.exists():
             try:
                 data = json.loads(session_file.read_text(encoding="utf-8"))
-                if data.get("intake_submitted") and data.get("intake_config_path"):
+                sub_id = int(data.get("submission_id", 0))
+                if data.get("intake_submitted") and sub_id > after_submission and data.get("intake_config_path"):
                     cfg_p = Path(data["intake_config_path"])
                     if cfg_p.exists():
                         print(f"STUDIO_URL: {data.get('url', '')}", flush=True)
+                        print(f"SUBMISSION_ID: {sub_id}", flush=True)
                         print(f"PROJECT_DIR: {data['project_dir']}", flush=True)
                         print(f"INTAKE_CONFIG: {cfg_p}", flush=True)
                         print(cfg_p.read_text(encoding="utf-8"), flush=True)
@@ -1552,13 +1737,14 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=0, help="HTTP port (0 = auto-pick free port).")
     parser.add_argument("--no-open", action="store_true", help="Do not auto-open the system browser.")
     parser.add_argument("--session-file", default=str(DEFAULT_SESSION_FILE), help="Path to Studio session JSON.")
-    parser.add_argument("--wait-intake", action="store_true", help="Wait until the user submits the HTML intake form, then exit 0.")
+    parser.add_argument("--wait-intake", action="store_true", help="Wait until the user submits a new intake form, then exit 0.")
+    parser.add_argument("--after-submission", type=int, default=0, help="Only wake up for submission_id strictly greater than this value (for Edit New Video loop).")
     parser.add_argument("--timeout", type=int, default=1800, help="Timeout in seconds for --wait-intake.")
     args = parser.parse_args()
 
     sf = Path(args.session_file)
     if args.wait_intake:
-        return wait_for_intake(sf, timeout_sec=args.timeout)
+        return wait_for_intake(sf, after_submission=args.after_submission, timeout_sec=args.timeout)
 
     pdir = Path(args.project_dir) if args.project_dir else None
     return run_studio_server(pdir, port=args.port, open_browser=not args.no_open, session_file=sf)

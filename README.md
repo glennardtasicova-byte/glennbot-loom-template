@@ -47,7 +47,7 @@ python 03_scripts/studio_app.py
 
 1. **Tab 1 — Setup & Intake:** Browse or paste a **separate local folder** outside this GitHub repo → click **Initialize 6 Folders** (scaffolds all 6 fixed folders + copies brand assets & scripts without `.git/`) → drop or upload your raw recording into `01_raw_video/` → pick **Full Autopilot** or custom Q2–Q7 options → click **Save & Start Editing**.
 2. **Tab 2 — Live Logs & QA:** Watch real-time progress across all 6 stages, live Antigravity & Python/FFmpeg console logs (`studio_bridge.py`), and the clickable Privacy Blur QA Frame Gallery.
-3. **Tab 3 — Final Video & Export:** Play the rendered `1920x1080 @ 30fps` video right inside the browser (HTTP `206` byte-range streaming), check duration/size/`-14 LUFS` badges, click **Copy Video Path** / **Copy Folder Path**, or click **Open & Highlight Video in Folder**.
+3. **Tab 3 — Final Video & Export:** Play the rendered `1920x1080 @ 30fps` video right inside the browser (`HTTP/1.1` + `HEAD` + chunked `206` byte-range streaming with automatic browser-safe H.264 verification), check duration/size/`-14 LUFS` badges, click **Copy Video Path** / **Copy Folder Path** / **Open & Highlight Video in Folder**, or click **`+ Edit New Video`** to reset back to Step 1 and reload the UI for your next video.
 
 ### 3. CLI / Scripted Usage (Optional)
 You can also invoke each modular script directly:
