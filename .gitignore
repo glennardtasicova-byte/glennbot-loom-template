@@ -1,0 +1,37 @@
+# Never commit raw recordings, working files, or heavy rendered videos to GitHub.
+# Keep all raw videos and renders inside a SEPARATE local project folder outside this repo.
+
+# Raw video folder (keep only .gitkeep)
+01_raw_video/*
+!01_raw_video/.gitkeep
+
+# Working / intermediate files (keep only .gitkeep)
+05_working_files/*
+!05_working_files/.gitkeep
+
+# Final rendered videos & heavy exports (keep only .gitkeep)
+06_final_output/*
+!06_final_output/.gitkeep
+
+# Media formats globally blocked from accidental commits
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+.DS_Store
+Thumbs.db
+_build_tmp/
