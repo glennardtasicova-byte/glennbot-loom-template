@@ -45,17 +45,27 @@ Create a clean standalone working directory outside this repository:
 python 03_scripts/scaffold_project.py --target "/path/to/separate/My_Loom_Demo"
 ```
 
-This creates all 6 fixed folders, copies `02_brand_assets/` (`profile_picture.jfif` and `cover_photo.jfif`), and copies `analyze_video.py` + `loom_engine.py` into `<target>/03_scripts/` without copying `.git/`.
+This creates all 6 fixed folders, copies `02_brand_assets/` (`profile_picture.jfif` and `cover_photo.jfif`), and copies `intake_form.py`, `analyze_video.py`, and `loom_engine.py` into `<target>/03_scripts/` without copying `.git/`.
 
-### 3. Drop Raw Video & Analyze Frames
-1. Place your raw recording inside `<target>/01_raw_video/`.
-2. Run the automated inspector to probe streams, detect audio/silence, and export pixel-grid keyframes (`05_working_files/inspect/`) for exact cut boundaries and privacy blur boxes:
+### 3. Open the Interactive HTML Intake Form (Drop Video + Pick Preferences)
+Launch the zero-dependency local GlennBot intake UI in your browser:
+
+```bash
+python "<target>/03_scripts/intake_form.py" --project-dir "<target>"
+```
+
+- Click **Open `01_raw_video` Folder** (or drag & drop your recording directly in the form).
+- Choose **Bahala Ka Na (Full Autopilot)** or customize Goal, Audio/VO, Captions, Pacing, Branding, and Privacy Blur notes.
+- Click **Save & Start Editing** — saves `04_captions_and_plan/intake_config.json` and shuts down cleanly.
+
+### 4. Analyze Raw Frames
+Run the automated inspector to probe streams, detect audio/silence, and export pixel-grid keyframes (`05_working_files/inspect/`) for exact cut boundaries and privacy blur boxes:
 
 ```bash
 python "<target>/03_scripts/analyze_video.py" --project-dir "<target>" --interval 2.0
 ```
 
-### 4. Build & Render With `loom_engine.py`
+### 5. Build & Render With `loom_engine.py`
 Write a concise `<target>/03_scripts/build_demo.py` defining your `ChapterSpec`, `BeatSpec`, `MicroClip`, `BlurBox`, `IntroSpec`, and `OutroSpec`, then run:
 
 ```bash

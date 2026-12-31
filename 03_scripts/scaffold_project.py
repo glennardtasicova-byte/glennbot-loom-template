@@ -29,6 +29,7 @@ FIXED_FOLDERS = [
 ]
 
 SCRIPTS_TO_COPY = [
+    "intake_form.py",
     "analyze_video.py",
     "loom_engine.py",
 ]
