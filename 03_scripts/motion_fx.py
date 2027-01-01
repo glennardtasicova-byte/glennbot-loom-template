@@ -52,6 +52,12 @@ def ease_cosine(u: float) -> float:
     return 0.5 - 0.5 * math.cos(math.pi * u)
 
 
+def ease_smootherstep(u: float) -> float:
+    """C2-continuous Perlin Smootherstep (6u^5 - 15u^4 + 10u^3): zero velocity AND zero acceleration kick at ends."""
+    u = clamp01(u)
+    return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+
+
 def ease_out_cubic(u: float) -> float:
     u = clamp01(u)
     return 1.0 - (1.0 - u) ** 3
@@ -155,12 +161,16 @@ def project_src_point(
     box_w: int,
     box_h: int,
 ) -> Tuple[float, float]:
-    """Map an original raw-video pixel coordinate `(src_x, src_y)` into 1920x1080 viewport space."""
+    """
+    Map an original raw-video pixel `(src_x, src_y)` into 1920x1080 viewport space using
+    the exact C-infinity fixed-point zoom transform (`vx0 = (crop_w - view_w) * fx`).
+    Zero boundary-clamp discontinuities across the entire zoom/pan curve!
+    """
     z = max(1.0, zoom)
     view_w = crop_w / z
     view_h = crop_h / z
-    vx0 = max(0.0, min(crop_w - view_w, fx * crop_w - view_w * 0.5))
-    vy0 = max(0.0, min(crop_h - view_h, fy * crop_h - view_h * 0.5))
+    vx0 = (crop_w - view_w) * clamp01(fx)
+    vy0 = (crop_h - view_h) * clamp01(fy)
     cx = src_x - crop_x
     cy = src_y - crop_y
     ox = box_x + (cx - vx0) * (box_w / view_w)
@@ -288,21 +298,15 @@ def apply_sheen_sweep(
 # 6. SUBTLE 3D PERSPECTIVE TILT (SCREEN STUDIO FLOATING VIEWPORT)
 # ==============================================================================
 
-def apply_3d_perspective_tilt(
-    viewport_bgr: np.ndarray,
-    yaw_deg: float,
-    pitch_deg: float = 0.0,
-    bg_bgr: Tuple[int, int, int] = (20, 11, 5),
-) -> Tuple[np.ndarray, np.ndarray]:
+def compute_3d_tilt_homography(w: int, h: int, yaw_deg: float, pitch_deg: float = 0.0) -> np.ndarray:
     """
-    Apply a subtle 3D perspective camera rotation around the center of the rounded
-    viewport (`abs(yaw_deg) <= 3.5` for crisp readable UI). Returns `(warped_bgr, alpha_mask_f32)`.
+    Build a continuous, zero-snap 3x3 perspective homography around viewport center `(w/2, h/2)`.
+    `scale_in` scales smoothly from `1.0` at 0 deg (zero sudden pop/snap!).
     """
-    h, w = viewport_bgr.shape[:2]
-    if abs(yaw_deg) < 0.03 and abs(pitch_deg) < 0.03:
-        return viewport_bgr, np.ones((h, w, 1), dtype=np.float32)
+    if abs(yaw_deg) < 1e-5 and abs(pitch_deg) < 1e-5:
+        return np.eye(3, dtype=np.float64)
 
-    f = float(max(w, h)) * 2.2
+    f = float(max(w, h)) * 2.6
     cx, cy = w * 0.5, h * 0.5
     ry = math.radians(yaw_deg)
     rx = math.radians(pitch_deg)
@@ -313,8 +317,10 @@ def apply_3d_perspective_tilt(
     Rx = np.array([[1, 0, 0], [0, cx_r, -sx_r], [0, sx_r, cx_r]], dtype=np.float64)
     R = Rx @ Ry
 
-    # Slight uniform pull-back (0.985) so tilted corners stay cleanly inside bounds
-    scale_in = 0.988
+    # Continuous scale-in proportional to actual angle (1.0 at 0 deg -> ~0.992 at 2.5 deg: ZERO pop!)
+    ang_mag = min(1.0, (abs(yaw_deg) + abs(pitch_deg)) / 3.0)
+    scale_in = 1.0 - 0.008 * ang_mag
+
     src_pts = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32)
     dst_pts = []
     for px, py in src_pts:
@@ -322,12 +328,24 @@ def apply_3d_perspective_tilt(
         rv = R @ v
         z = f + rv[2]
         dst_pts.append([cx + rv[0] * (f / z), cy + rv[1] * (f / z)])
-    dst_arr = np.array(dst_pts, dtype=np.float32)
+    return cv2.getPerspectiveTransform(src_pts, np.array(dst_pts, dtype=np.float32)).astype(np.float64)
 
-    H_mat = cv2.getPerspectiveTransform(src_pts, dst_arr)
+
+def apply_3d_perspective_tilt(
+    viewport_bgr: np.ndarray,
+    yaw_deg: float,
+    pitch_deg: float = 0.0,
+    bg_bgr: Tuple[int, int, int] = (20, 11, 5),
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Apply smooth single-angle 3D perspective tilt using INTER_CUBIC with zero snap at 0 deg."""
+    h, w = viewport_bgr.shape[:2]
+    if abs(yaw_deg) < 1e-4 and abs(pitch_deg) < 1e-4:
+        return viewport_bgr, np.ones((h, w, 1), dtype=np.float32)
+
+    H_mat = compute_3d_tilt_homography(w, h, yaw_deg, pitch_deg)
     warped = cv2.warpPerspective(
         viewport_bgr, H_mat, (w, h),
-        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=bg_bgr,
+        flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=bg_bgr,
     )
     ones = np.full((h, w), 255, dtype=np.uint8)
     mask = cv2.warpPerspective(ones, H_mat, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
@@ -335,23 +353,24 @@ def apply_3d_perspective_tilt(
 
 
 def compute_subtle_tilt_angles(u: float, zoom: float, fx: float, fy: float, spec: Tilt3DSpec) -> Tuple[float, float]:
-    """Compute Screen Studio-style gentle 3D tilt that settles flat when viewing details."""
+    """
+    Compute silky C2-continuous 3D tilt angles with ZERO direction-reversal wobble.
+    - "enter_settle": gentle one-way settle to flat 0 deg during first 35% of clip.
+    - "auto_follow": single smooth bell curve tilted gently toward focal side (never reverses direction!).
+    """
     if spec.mode == "off":
         return 0.0, 0.0
     if spec.mode == "enter_settle":
-        # Smooth subtle tilt-in during first 28% of clip, then 100% flat
-        p = 1.0 - ease_out_cubic(min(1.0, u / 0.28))
+        p = 1.0 - ease_smootherstep(min(1.0, u / 0.35))
         return spec.max_yaw_deg * p, spec.max_pitch_deg * p
 
-    # "auto_follow": subtle bell-shaped tilt toward zoom focus + gentle entry settle
-    entry = 1.0 - ease_out_cubic(min(1.0, u / 0.24))
-    bell = math.sin(math.pi * clamp01(u))
+    # Single smooth C2 bell (0 -> 1 -> 0) aligned purely with zoom focus — zero reversal wobble!
+    u_c = clamp01(u)
+    bell = ease_smootherstep(min(1.0, u_c * 2.0)) if u_c <= 0.5 else ease_smootherstep(min(1.0, (1.0 - u_c) * 2.0))
     zoom_weight = min(1.0, max(0.0, (zoom - 1.0) / 0.14))
-    dir_x = (0.5 - fx) * 2.0  # zoom left -> slight positive yaw; zoom right -> slight negative yaw
+    dir_x = (0.5 - fx) * 2.0
     dir_y = (fy - 0.5) * 2.0
-    yaw = spec.max_yaw_deg * (0.45 * entry + 0.65 * bell * zoom_weight * dir_x)
-    pitch = spec.max_pitch_deg * (0.40 * entry + 0.55 * bell * zoom_weight * dir_y)
-    return yaw, pitch
+    return spec.max_yaw_deg * bell * zoom_weight * dir_x, spec.max_pitch_deg * bell * zoom_weight * dir_y
 
 
 # ==============================================================================

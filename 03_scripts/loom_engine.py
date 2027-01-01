@@ -53,7 +53,9 @@ from motion_fx import (  # noqa: E402
     Tilt3DSpec,
     apply_3d_perspective_tilt,
     apply_sheen_sweep,
+    compute_3d_tilt_homography,
     compute_subtle_tilt_angles,
+    ease_smootherstep,
     render_audio_waveform,
     render_callout_badge,
     render_click_ripple,
@@ -166,12 +168,19 @@ class BlurBox:
 
 @dataclass
 class ZoomSpec:
+    """
+    C2-continuous silky camera zoom & optional smooth pan.
+    - Set `fx, fy` for fixed-point zoom toward a target (zero boundary-clamp kink!).
+    - Optionally set `fx1, fy1` to glide-pan smoothly from `(fx, fy)` -> `(fx1, fy1)`.
+    """
     z0: float = 1.0
     z1: float = 1.0
     fx: float = 0.5
     fy: float = 0.5
     mode: str = "ease_in_out"  # ease_in_out | late_ease | zoom_and_ease_back
     z_mid: float = 1.14
+    fx1: Optional[float] = None
+    fy1: Optional[float] = None
 
 
 @dataclass
@@ -1058,7 +1067,8 @@ def build_frame_chrome(preset: CropPreset) -> Dict:
     box_w, box_h, box_x, box_y, radius = preset.box_w, preset.box_h, preset.box_x, preset.box_y, preset.radius
     m2 = Image.new("L", (box_w * 2, box_h * 2), 0)
     ImageDraw.Draw(m2).rounded_rectangle([0, 0, box_w * 2 - 1, box_h * 2 - 1], radius=radius * 2, fill=255)
-    mask_f = (np.array(m2.resize((box_w, box_h), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0)[:, :, None]
+    mask_u8 = np.array(m2.resize((box_w, box_h), Image.Resampling.LANCZOS), dtype=np.uint8)
+    mask_f = (mask_u8.astype(np.float32) / 255.0)[:, :, None]
 
     backdrop_rgba = Image.fromarray(build_studio_backdrop()[:, :, ::-1]).convert("RGBA")
     shadow = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
@@ -1098,6 +1108,7 @@ def build_frame_chrome(preset: CropPreset) -> Dict:
     return {
         "preset": preset, "box_x": box_x, "box_y": box_y, "box_w": box_w, "box_h": box_h,
         "cs": cs, "corner_bg": corner_bg, "bg_bgr": bg_bgr, "border_strips": border_strips,
+        "mask_u8": mask_u8,
     }
 
 
@@ -1295,16 +1306,25 @@ def ease_out_cubic(u: float) -> float:
 
 
 def compute_zoom(spec: ZoomSpec, u: float) -> float:
+    """C2-continuous Smootherstep zoom curve (zero start/end velocity AND zero acceleration kick!)."""
     u = max(0.0, min(1.0, u))
     if spec.mode == "late_ease":
-        return spec.z0 if u < 0.35 else spec.z0 + (spec.z1 - spec.z0) * ease_cosine((u - 0.35) / 0.65)
+        return spec.z0 if u < 0.35 else spec.z0 + (spec.z1 - spec.z0) * ease_smootherstep((u - 0.35) / 0.65)
     if spec.mode == "zoom_and_ease_back":
         if u < 0.45:
-            return spec.z0 + (spec.z_mid - spec.z0) * ease_cosine(u / 0.45)
+            return spec.z0 + (spec.z_mid - spec.z0) * ease_smootherstep(u / 0.45)
         if u < 0.72:
             return spec.z_mid
-        return spec.z_mid + (spec.z1 - spec.z_mid) * ease_cosine((u - 0.72) / 0.28)
-    return spec.z0 + (spec.z1 - spec.z0) * ease_cosine(u)
+        return spec.z_mid + (spec.z1 - spec.z_mid) * ease_smootherstep((u - 0.72) / 0.28)
+    return spec.z0 + (spec.z1 - spec.z0) * ease_smootherstep(u)
+
+
+def compute_focus(spec: ZoomSpec, u: float) -> Tuple[float, float]:
+    """Smooth C2-continuous pan coordinates `(fx, fy)` across the clip."""
+    e = ease_smootherstep(max(0.0, min(1.0, u)))
+    fx = spec.fx if spec.fx1 is None else (spec.fx + (spec.fx1 - spec.fx) * e)
+    fy = spec.fy if spec.fy1 is None else (spec.fy + (spec.fy1 - spec.fy) * e)
+    return max(0.0, min(1.0, fx)), max(0.0, min(1.0, fy))
 
 
 def apply_privacy_blurs(frame_bgr: np.ndarray, blurs: List[BlurBox], src_t: float) -> np.ndarray:
@@ -1365,15 +1385,24 @@ def apply_privacy_blurs(frame_bgr: np.ndarray, blurs: List[BlurBox], src_t: floa
     return out
 
 
-def subpixel_zoom_crop(cropped_bgr: np.ndarray, dst_w: int, dst_h: int, zoom: float, fx: float, fy: float) -> np.ndarray:
-    sh, sw = cropped_bgr.shape[:2]
-    zoom = max(1.0, zoom)
-    view_w, view_h = sw / zoom, sh / zoom
-    vx0 = max(0.0, min(sw - view_w, fx * sw - view_w * 0.5))
-    vy0 = max(0.0, min(sh - view_h, fy * sh - view_h * 0.5))
+def _zoom_matrix(sw: int, sh: int, dst_w: int, dst_h: int, zoom: float, fx: float, fy: float) -> np.ndarray:
+    """
+    Exact C-infinity fixed-point zoom & pan matrix (`vx0 = (sw - view_w) * fx`).
+    Eliminates hard boundary-clamp velocity kinks so zoom + pan glides smoothly from frame 0 to N.
+    """
+    z = max(1.0, zoom)
+    view_w, view_h = sw / z, sh / z
+    vx0 = (sw - view_w) * max(0.0, min(1.0, fx))
+    vy0 = (sh - view_h) * max(0.0, min(1.0, fy))
     sx, sy = dst_w / view_w, dst_h / view_h
-    M = np.array([[sx, 0.0, -vx0 * sx], [0.0, sy, -vy0 * sy]], dtype=np.float64)
-    return cv2.warpAffine(cropped_bgr, M, (dst_w, dst_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return np.array([[sx, 0.0, -vx0 * sx], [0.0, sy, -vy0 * sy]], dtype=np.float64)
+
+
+def subpixel_zoom_crop(cropped_bgr: np.ndarray, dst_w: int, dst_h: int, zoom: float, fx: float, fy: float) -> np.ndarray:
+    """Silky sub-pixel zoom/pan using INTER_CUBIC (eliminates bilinear UI text shimmer/crawl!)."""
+    sh, sw = cropped_bgr.shape[:2]
+    M = _zoom_matrix(sw, sh, dst_w, dst_h, zoom, fx, fy)
+    return cv2.warpAffine(cropped_bgr, M, (dst_w, dst_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 
 def alpha_blit(dst_bgr: np.ndarray, src_bgr_f: np.ndarray, src_a: np.ndarray, x: int, y: int, opacity: float = 1.0) -> None:
@@ -1406,31 +1435,37 @@ def compose_studio_frame(
     pr: CropPreset = chrome["preset"]
     cropped = blurred_bgr[pr.src_y : pr.src_y + pr.src_h, pr.src_x : pr.src_x + pr.src_w]
     z = compute_zoom(clip.zoom, u)
-    zoomed = subpixel_zoom_crop(cropped, chrome["box_w"], chrome["box_h"], z, clip.zoom.fx, clip.zoom.fy)
+    fx, fy = compute_focus(clip.zoom, u)
 
     frame = chrome["bg_bgr"].copy()
     bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
 
-    # Optional subtle Screen Studio 3D perspective tilt when motion_preset in ("ae_svg", "full_motion")
+    # Optional subtle 3D perspective tilt ONLY when explicitly configured via clip.tilt_3d
+    # (keeps regular UI text/zooms 100% razor-steady; when enabled, combines zoom + tilt in ONE single INTER_CUBIC homography with zero pop/snap!)
     use_tilt = False
     yaw_deg, pitch_deg = 0.0, 0.0
-    if motion_preset in ("ae_svg", "full_motion"):
-        t_spec = clip.tilt_3d or Tilt3DSpec(max_yaw_deg=1.8, max_pitch_deg=0.7, mode="auto_follow")
-        yaw_deg, pitch_deg = compute_subtle_tilt_angles(u, z, clip.zoom.fx, clip.zoom.fy, t_spec)
-        use_tilt = (abs(yaw_deg) >= 0.08 or abs(pitch_deg) >= 0.08)
+    if motion_preset in ("ae_svg", "full_motion") and clip.tilt_3d is not None and clip.tilt_3d.mode != "off":
+        yaw_deg, pitch_deg = compute_subtle_tilt_angles(u, z, fx, fy, clip.tilt_3d)
+        use_tilt = (abs(yaw_deg) >= 1e-4 or abs(pitch_deg) >= 1e-4)
 
     if use_tilt:
-        vp_card = zoomed.copy()
-        cs = chrome["cs"]
-        for cx_off, cy_off, c_bg, c_m in chrome["corner_bg"]:
-            z_c = vp_card[cy_off : cy_off + cs, cx_off : cx_off + cs].astype(np.float32)
-            vp_card[cy_off : cy_off + cs, cx_off : cx_off + cs] = np.clip(c_bg * (1.0 - c_m) + z_c * c_m, 0, 255).astype(np.uint8)
-        # Keep crisp neon-cyan hairline bezel on tilted 3D viewport
-        cv2.rectangle(vp_card, (1, 1), (bw - 2, bh - 2), (160, 145, 25), 2, cv2.LINE_AA)
-        warped, w_mask = apply_3d_perspective_tilt(vp_card, yaw_deg, pitch_deg, bg_bgr=NAVY_CANVAS[::-1])
+        sh, sw = cropped.shape[:2]
+        M_zoom = np.vstack([_zoom_matrix(sw, sh, bw, bh, z, fx, fy), [0.0, 0.0, 1.0]])
+        H_tilt = compute_3d_tilt_homography(bw, bh, yaw_deg, pitch_deg)
+        H_total = H_tilt @ M_zoom
+        warped = cv2.warpPerspective(
+            cropped, H_total, (bw, bh),
+            flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE,
+        )
+        w_mask = (cv2.warpPerspective(chrome["mask_u8"], H_tilt, (bw, bh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0).astype(np.float32) / 255.0)[:, :, None]
         roi = frame[by : by + bh, bx : bx + bw].astype(np.float32)
         frame[by : by + bh, bx : bx + bw] = np.clip(roi * (1.0 - w_mask) + warped.astype(np.float32) * w_mask, 0, 255).astype(np.uint8)
+        b_op = max(0.0, 1.0 - (abs(yaw_deg) + abs(pitch_deg)) / 0.35)
+        if b_op > 0.01:
+            for sx_b, sy_b, sbgr, sa in chrome["border_strips"]:
+                alpha_blit(frame, sbgr, sa, sx_b, sy_b, b_op)
     else:
+        zoomed = subpixel_zoom_crop(cropped, bw, bh, z, fx, fy)
         frame[by : by + bh, bx : bx + bw] = zoomed
         cs = chrome["cs"]
         for cx_off, cy_off, c_bg, c_m in chrome["corner_bg"]:
@@ -1445,7 +1480,7 @@ def compose_studio_frame(
     if motion_preset != "off" and (clip.focus_boxes or clip.click_ripples or clip.callouts):
         proj_kwargs = {
             "crop_x": pr.src_x, "crop_y": pr.src_y, "crop_w": pr.src_w, "crop_h": pr.src_h,
-            "zoom": z, "fx": clip.zoom.fx, "fy": clip.zoom.fy,
+            "zoom": z, "fx": fx, "fy": fy,
             "box_x": bx, "box_y": by, "box_w": bw, "box_h": bh,
         }
         for fb in clip.focus_boxes:
@@ -1577,8 +1612,8 @@ class VideoSourceCache:
         self.last_idx = -999
         self.last_frame: Optional[np.ndarray] = None
 
-    def get_frame_at(self, sec: float) -> np.ndarray:
-        idx = max(0, min(self.total_frames - 1, int(round(sec * self.src_fps))))
+    def get_frame_at_idx(self, idx: int) -> np.ndarray:
+        idx = max(0, min(self.total_frames - 1, idx))
         if idx == self.last_idx and self.last_frame is not None:
             return self.last_frame
         delta = idx - self.last_idx
@@ -1591,9 +1626,12 @@ class VideoSourceCache:
         if not ok or frame is None:
             if self.last_frame is not None:
                 return self.last_frame
-            raise RuntimeError(f"Failed reading source frame {idx} ({sec:.2f}s)")
+            raise RuntimeError(f"Failed reading source frame {idx}")
         self.last_idx, self.last_frame = idx, frame
         return frame
+
+    def get_frame_at(self, sec: float) -> np.ndarray:
+        return self.get_frame_at_idx(int(round(sec * self.src_fps)))
 
     def close(self) -> None:
         self.cap.release()
@@ -1665,10 +1703,7 @@ def render_demo_chapter(
     blur_cache: Dict[Tuple, np.ndarray] = {}
     ch_global_start = float(ch_tl["global_start"])
 
-    def render_clip_frame(mc: MicroClip, local_fi: int, clip_n_frames: int, g_fi: int) -> np.ndarray:
-        u = local_fi / max(1, clip_n_frames - 1)
-        src_t = mc.src_start + u * (mc.src_end - mc.src_start)
-        src_idx = max(0, min(src_cache.total_frames - 1, int(round(src_t * src_cache.src_fps))))
+    def _get_blurred(mc: MicroClip, src_idx: int, src_t: float) -> np.ndarray:
         gate_key = tuple(
             1 if ((b.start_src_t is None or src_t >= b.start_src_t) and (b.end_src_t is None or src_t <= b.end_src_t)) else 0
             for b in mc.blurs
@@ -1676,13 +1711,33 @@ def render_demo_chapter(
         ckey = (mc.clip_id, src_idx, gate_key)
         blurred = blur_cache.get(ckey)
         if blurred is None:
-            raw = src_cache.get_frame_at(src_t)
+            raw = src_cache.get_frame_at_idx(src_idx)
             if mc.frame_filter is not None:
                 raw = mc.frame_filter(raw, src_t)
             blurred = apply_privacy_blurs(raw, mc.blurs, src_t)
-            if len(blur_cache) > 8:
+            if len(blur_cache) > 12:
                 blur_cache.clear()
             blur_cache[ckey] = blurred
+        return blurred
+
+    def render_clip_frame(mc: MicroClip, local_fi: int, clip_n_frames: int, g_fi: int) -> np.ndarray:
+        u = local_fi / max(1, clip_n_frames - 1)
+        src_t = mc.src_start + u * (mc.src_end - mc.src_start)
+        exact_f = max(0.0, min(float(src_cache.total_frames - 1), src_t * src_cache.src_fps))
+        f0 = int(math.floor(exact_f))
+        f1 = min(src_cache.total_frames - 1, f0 + 1)
+        frac = exact_f - f0
+
+        # Smooth fractional frame interpolation (eliminates 3:2 pulldown judder on slow-mo / 60fps / scrolling!)
+        # Note: on static UI frames f0 == f1 visually, so blending keeps text 100% lossless & sharp.
+        clip_speed = (mc.src_end - mc.src_start) / max(0.05, clip_n_frames / float(fps))
+        if f1 != f0 and 0.08 < frac < 0.92 and (clip_speed < 0.96 or fps > src_cache.src_fps * 1.1):
+            b0 = _get_blurred(mc, f0, src_t)
+            b1 = _get_blurred(mc, f1, src_t)
+            blurred = cv2.addWeighted(b0, 1.0 - frac, b1, frac, 0.0)
+        else:
+            blurred = _get_blurred(mc, int(round(exact_f)), src_t)
+
         bars = waveform_sampler.sample_bars(ch_global_start + g_fi / fps) if waveform_sampler is not None else None
         frame = compose_studio_frame(
             blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache,
