@@ -64,12 +64,17 @@ from motion_fx import (  # noqa: E402
 from svg_motion import (  # noqa: E402
     HeadlessSvgRenderer,
     SvgCheckToastSpec,
+    SvgImpactCard,
+    SvgImpactGridSpec,
     SvgMetricOverlaySpec,
     SvgPipelineNode,
     SvgPipelineSpec,
+    SvgStingerSpec,
+    build_svg_impact_grid_html,
     build_svg_intro_or_outro_html,
     build_svg_overlay_html,
     build_svg_pipeline_html,
+    build_svg_stinger_html,
     composite_bgra_onto_bgr,
     is_svg_renderer_available,
     render_svg_chapter_mp4,
@@ -233,9 +238,12 @@ class BeatSpec:
 @dataclass
 class ChapterSpec:
     ch_id: str
-    kind: str  # "intro", "demo", "svg_pipeline", "outro"
+    kind: str  # "intro", "demo", "svg_pipeline", "svg_stinger", "svg_impact", "outro"
     beats: List[BeatSpec]
     svg_pipeline: Optional[SvgPipelineSpec] = None
+    svg_stinger: Optional[SvgStingerSpec] = None
+    svg_impact: Optional[SvgImpactGridSpec] = None
+    stinger_dur: float = 1.75
     lower_third_title: Optional[str] = None
     lower_third_sub: Optional[str] = None
     l3_start: float = 0.30
@@ -417,8 +425,8 @@ def generate_voiceovers_and_timeline(
         if ci > 0:
             timeline["xfade_times"].append(ch_global_start)
 
-        lead_in = ch.lead_in if ch.lead_in is not None else (0.22 if ch.kind == "intro" else (0.28 if ch.kind == "outro" else 0.25))
-        tail_pad = ch.tail_pad if ch.tail_pad is not None else (0.35 if ch.kind == "intro" else (1.40 if ch.kind == "outro" else 0.35))
+        lead_in = ch.lead_in if ch.lead_in is not None else (0.22 if ch.kind == "intro" else (0.28 if ch.kind == "outro" else (0.14 if ch.kind == "svg_stinger" else 0.25)))
+        tail_pad = ch.tail_pad if ch.tail_pad is not None else (0.35 if ch.kind == "intro" else (1.40 if ch.kind == "outro" else (0.20 if ch.kind == "svg_stinger" else 0.35)))
         gap_between = BEAT_GAP + ch.extra_beat_pad
 
         local_t = lead_in
@@ -455,7 +463,10 @@ def generate_voiceovers_and_timeline(
 
             local_t += bdur + (gap_between if bi < len(ch.beats) - 1 else 0.0)
 
-        ch_frames = int(round((local_t + tail_pad + ch.extra_beat_pad) * fps))
+        if not ch.beats:
+            ch_frames = max(12, int(round(ch.stinger_dur * fps)))
+        else:
+            ch_frames = int(round((local_t + tail_pad + ch.extra_beat_pad) * fps))
         ch_dur = ch_frames / fps
         if ch_beats_out:
             prev_sum = sum(b["vis_dur"] for b in ch_beats_out[:-1])
@@ -1430,6 +1441,7 @@ def compose_studio_frame(
     pill_cache: Dict,
     motion_preset: str = "full_motion",
     waveform_bars: Optional[np.ndarray] = None,
+    progress_frac: Optional[float] = None,
 ) -> np.ndarray:
     chrome = chrome_map.get(clip.window_type, next(iter(chrome_map.values())))
     pr: CropPreset = chrome["preset"]
@@ -1507,6 +1519,28 @@ def compose_studio_frame(
 
     if waveform_bars is not None:
         render_audio_waveform(frame, waveform_bars)
+
+    # Subtle 3px glowing neon progress bar tucked along the bottom bezel of the viewport
+    if progress_frac is not None and motion_preset in ("ae_svg", "full_motion"):
+        pf = max(0.0, min(1.0, float(progress_frac)))
+        bar_x0 = bx + 18
+        bar_x1 = bx + bw - 18
+        bar_y = by + bh + 6
+        bar_w = max(1, bar_x1 - bar_x0)
+        fill_x1 = bar_x0 + int(round(bar_w * pf))
+        # Subtle dark slate track
+        cv2.line(frame, (bar_x0, bar_y), (bar_x1, bar_y), (42, 28, 18), 2, cv2.LINE_AA)
+        if fill_x1 > bar_x0 + 2:
+            # Smooth cyan -> emerald gradient line
+            seg_w = fill_x1 - bar_x0
+            xs = np.linspace(0.0, 1.0, seg_w, dtype=np.float32)[:, None]
+            c0 = np.array([CYAN[2], CYAN[1], CYAN[0]], dtype=np.float32)
+            c1 = np.array([EMERALD[2], EMERALD[1], EMERALD[0]], dtype=np.float32)
+            grad_line = np.clip(c0 * (1.0 - xs) + c1 * xs, 0, 255).astype(np.uint8)
+            frame[bar_y - 1 : bar_y + 2, bar_x0:fill_x1] = grad_line[None, :, :]
+            # Tiny glowing leading spark
+            cv2.circle(frame, (fill_x1, bar_y), 4, (255, 248, 180), -1, cv2.LINE_AA)
+
     return frame
 
 
@@ -1677,6 +1711,7 @@ def render_demo_chapter(
     motion_preset: str = "full_motion",
     waveform_sampler: Optional[AudioWaveformSampler] = None,
     svg_renderer: Optional[HeadlessSvgRenderer] = None,
+    total_video_dur: float = 0.0,
 ) -> None:
     print(f"  Rendering {ch.ch_id} ({ch_tl['dur']:.2f}s / {ch_tl['frames']}f @ {fps}fps)...", flush=True)
     t0 = time.time()
@@ -1738,10 +1773,12 @@ def render_demo_chapter(
         else:
             blurred = _get_blurred(mc, int(round(exact_f)), src_t)
 
-        bars = waveform_sampler.sample_bars(ch_global_start + g_fi / fps) if waveform_sampler is not None else None
+        global_t = ch_global_start + g_fi / fps
+        bars = waveform_sampler.sample_bars(global_t) if waveform_sampler is not None else None
+        p_frac = (global_t / total_video_dur) if total_video_dur > 0.1 else None
         frame = compose_studio_frame(
             blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache,
-            motion_preset=motion_preset, waveform_bars=bars,
+            motion_preset=motion_preset, waveform_bars=bars, progress_frac=p_frac,
         )
         if svg_renderer is not None and motion_preset == "ae_svg" and mc.svg_overlays:
             for ov in mc.svg_overlays:
@@ -1874,9 +1911,13 @@ def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) ->
             lufs_str = m_i.group(1)
 
     qa_final_dir.mkdir(parents=True, exist_ok=True)
+    # Remove any stale contact sheets from previous runs
+    for old_cs in qa_final_dir.glob("contact_sheet_*.png"):
+        old_cs.unlink(missing_ok=True)
     cap = cv2.VideoCapture(str(out_mp4))
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    step_frames = int(round(2.0 * fps))
+    # Dense 1.0s sampling so even 1-second taskbar hover previews or Explorer flashes can NEVER slip through!
+    step_frames = max(1, int(round(1.0 * fps)))
     fi, tiles = 0, []
     while True:
         ok, fr = cap.read()
@@ -1898,7 +1939,7 @@ def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) ->
             r, c = divmod(ti, 5)
             sheet[r * 270 : (r + 1) * 270, c * 480 : (c + 1) * 480] = tile
         cv2.imwrite(str(qa_final_dir / f"contact_sheet_{s_idx // 25 + 1}.png"), sheet)
-    print(f"  Saved {len(tiles)} every-2s frames across {(len(tiles)+24)//25} contact sheets -> {qa_final_dir}")
+    print(f"  Saved {len(tiles)} every-1s frames across {(len(tiles)+24)//25} contact sheets -> {qa_final_dir}")
     print("===========================================================\n", flush=True)
     return {"duration_str": dur_str, "resolution": res_str, "loudness": lufs_str}
 
@@ -1951,7 +1992,7 @@ def run_pipeline(
     pill_cache: Dict = {}
 
     use_svg = (
-        (config.motion_preset == "ae_svg" or any(c.kind == "svg_pipeline" for c in chapters))
+        (config.motion_preset == "ae_svg" or any(c.kind in ("svg_pipeline", "svg_stinger", "svg_impact") for c in chapters))
         and is_svg_renderer_available()
     )
     svg_intro_html = (
@@ -1988,8 +2029,11 @@ def run_pipeline(
 
         if preview_only:
             if s_log:
-                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & SVG motion-FX check...")
+                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs + Start/Mid/End clip-boundary leak sheet...")
             qa_dir = config.working_dir / "qa_previews"
+            if qa_dir.exists():
+                for old_png in qa_dir.glob("*.png"):
+                    old_png.unlink(missing_ok=True)
             qa_dir.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(qa_dir / "00_intro.png"), thumb_frame)
             if use_svg and svg_ctx is not None:
@@ -1998,37 +2042,73 @@ def run_pipeline(
                 outro_preview = render_intro_or_outro_frame("outro", 2.5, 5.5, cover_canvas, badge_pil, outro_layers, particles=particles, motion_preset=config.motion_preset)
             cv2.imwrite(str(qa_dir / "99_outro.png"), outro_preview)
             idx = 1
-            for ch in chapters:
+            boundary_rows: List[np.ndarray] = []
+            for ch, ch_tl in zip(chapters, timeline["chapters"]):
                 if ch.kind == "svg_pipeline" and ch.svg_pipeline is not None and svg_ctx is not None:
                     p_html = build_svg_pipeline_html(ch.svg_pipeline, profile_img=profile_img)
-                    p_fr = render_svg_single_frame(p_html, 2.8, 4.5, transparent=False, renderer=svg_ctx)
+                    p_fr = render_svg_single_frame(p_html, ch_tl["dur"] * 0.72, ch_tl["dur"], transparent=False, renderer=svg_ctx)
                     cv2.imwrite(str(qa_dir / f"{idx:02d}_{ch.ch_id}_svg_pipeline.png"), p_fr)
                     idx += 1
                     continue
-                for beat in ch.beats:
-                    for mc in beat.clips:
-                        src_t = 0.5 * (mc.src_start + mc.src_end)
-                        raw = src_cache.get_frame_at(src_t)
-                        if mc.frame_filter is not None:
-                            raw = mc.frame_filter(raw, src_t)
-                        blurred = apply_privacy_blurs(raw, mc.blurs, src_t)
-                        bars = waveform_sampler.sample_bars(5.0) if waveform_sampler is not None else None
-                        frame = compose_studio_frame(
-                            blurred, mc, 0.5, chrome_map, wm_bgr, wm_a, pill_cache,
-                            motion_preset=config.motion_preset, waveform_bars=bars,
-                        )
-                        if svg_ctx is not None and config.motion_preset == "ae_svg" and mc.svg_overlays:
-                            for ov in mc.svg_overlays:
-                                bgra = render_svg_single_frame(build_svg_overlay_html(ov), 0.65, 1.0, transparent=True, renderer=svg_ctx)
-                                composite_bgra_onto_bgr(frame, bgra)
-                        if ch.lower_third_title:
-                            l3_b, l3_a = build_lower_third_asset(ch.lower_third_title, ch.lower_third_sub or "")
-                            overlay_lower_third(frame, l3_b, l3_a, 1.5, ch.l3_start, ch.l3_hold)
-                        cv2.imwrite(str(qa_dir / f"{idx:02d}_{mc.clip_id}.png"), frame)
+                if ch.kind == "svg_stinger" and ch.svg_stinger is not None and svg_ctx is not None:
+                    s_html = build_svg_stinger_html(ch.svg_stinger, profile_img=profile_img)
+                    s_fr = render_svg_single_frame(s_html, ch_tl["dur"] * 0.65, ch_tl["dur"], transparent=False, renderer=svg_ctx)
+                    cv2.imwrite(str(qa_dir / f"{idx:02d}_{ch.ch_id}_svg_stinger.png"), s_fr)
+                    idx += 1
+                    continue
+                if ch.kind == "svg_impact" and ch.svg_impact is not None and svg_ctx is not None:
+                    g_html = build_svg_impact_grid_html(ch.svg_impact, profile_img=profile_img)
+                    g_fr = render_svg_single_frame(g_html, ch_tl["dur"] * 0.75, ch_tl["dur"], transparent=False, renderer=svg_ctx)
+                    cv2.imwrite(str(qa_dir / f"{idx:02d}_{ch.ch_id}_svg_impact.png"), g_fr)
+                    idx += 1
+                    continue
+                for bi_prev, beat in enumerate(ch.beats):
+                    for ci_prev, mc in enumerate(beat.clips):
+                        # Build Start / Mid / End boundary verification row (anti-leak guard!)
+                        row_tiles = []
+                        mid_frame = None
+                        for tag, u_val, src_t in [
+                            ("START", 0.0, mc.src_start),
+                            ("MID", 0.5, 0.5 * (mc.src_start + mc.src_end)),
+                            ("END", 1.0, mc.src_end),
+                        ]:
+                            raw = src_cache.get_frame_at(src_t)
+                            if mc.frame_filter is not None:
+                                raw = mc.frame_filter(raw, src_t)
+                            blurred = apply_privacy_blurs(raw, mc.blurs, src_t)
+                            bars = waveform_sampler.sample_bars(5.0) if waveform_sampler is not None else None
+                            p_frac = (ch_tl["global_start"] + ch_tl["dur"] * 0.5) / max(0.1, timeline["total_dur"])
+                            fr = compose_studio_frame(
+                                blurred, mc, u_val, chrome_map, wm_bgr, wm_a, pill_cache,
+                                motion_preset=config.motion_preset, waveform_bars=bars, progress_frac=p_frac,
+                            )
+                            if tag == "MID":
+                                if svg_ctx is not None and config.motion_preset == "ae_svg" and mc.svg_overlays:
+                                    for ov in mc.svg_overlays:
+                                        bgra = render_svg_single_frame(build_svg_overlay_html(ov), 0.65, 1.0, transparent=True, renderer=svg_ctx)
+                                        composite_bgra_onto_bgr(fr, bgra)
+                                if ch.lower_third_title and bi_prev == 0 and ci_prev == 0:
+                                    l3_b, l3_a = build_lower_third_asset(ch.lower_third_title, ch.lower_third_sub or "")
+                                    overlay_lower_third(fr, l3_b, l3_a, 1.5, ch.l3_start, ch.l3_hold)
+                                mid_frame = fr
+                            tile = cv2.resize(fr, (640, 360), interpolation=cv2.INTER_AREA)
+                            cv2.rectangle(tile, (8, 8), (345, 36), (5, 11, 20), -1)
+                            cv2.putText(tile, f"{mc.clip_id} | {tag} {src_t:.2f}s", (14, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 240, 255), 2, cv2.LINE_AA)
+                            row_tiles.append(tile)
+
+                        boundary_rows.append(np.hstack(row_tiles))
+                        assert mid_frame is not None
+                        cv2.imwrite(str(qa_dir / f"{idx:02d}_{mc.clip_id}.png"), mid_frame)
                         idx += 1
-            print(f"\nPreview QA complete ({idx + 1} PNGs -> {qa_dir}) in {time.time() - t0:.1f}s.", flush=True)
+
+            # Save Start/Mid/End clip boundary contact sheets (up to 6 clips per sheet)
+            for b_idx in range(0, len(boundary_rows), 6):
+                sheet = np.vstack(boundary_rows[b_idx : b_idx + 6])
+                cv2.imwrite(str(qa_dir / f"clip_boundaries_sheet_{b_idx // 6 + 1}.png"), sheet)
+
+            print(f"\nPreview QA complete ({idx + 1} PNGs + {(len(boundary_rows)+5)//6} boundary sheets -> {qa_dir}) in {time.time() - t0:.1f}s.", flush=True)
             if s_log:
-                s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs). Inspect blurs & SVG FX in QA Gallery.", level="success")
+                s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs + Start/Mid/End leak check). Inspect QA Gallery.", level="success")
             return out_mp4
 
         bgm_wav = tmp_dir / "bgm.wav"
@@ -2068,10 +2148,17 @@ def run_pipeline(
             elif ch.kind == "svg_pipeline" and ch.svg_pipeline is not None and svg_ctx is not None:
                 p_html = build_svg_pipeline_html(ch.svg_pipeline, profile_img=profile_img)
                 render_svg_chapter_mp4(p_html, ch_mp4, ch_tl["frames"], fps=config.fps, renderer=svg_ctx)
+            elif ch.kind == "svg_stinger" and ch.svg_stinger is not None and svg_ctx is not None:
+                s_html = build_svg_stinger_html(ch.svg_stinger, profile_img=profile_img)
+                render_svg_chapter_mp4(s_html, ch_mp4, ch_tl["frames"], fps=config.fps, renderer=svg_ctx)
+            elif ch.kind == "svg_impact" and ch.svg_impact is not None and svg_ctx is not None:
+                g_html = build_svg_impact_grid_html(ch.svg_impact, profile_img=profile_img)
+                render_svg_chapter_mp4(g_html, ch_mp4, ch_tl["frames"], fps=config.fps, renderer=svg_ctx)
             else:
                 render_demo_chapter(
                     ch, ch_tl, ch_mp4, src_cache, chrome_map, wm_bgr, wm_a, pill_cache,
                     fps=config.fps, motion_preset=config.motion_preset, waveform_sampler=waveform_sampler, svg_renderer=svg_ctx,
+                    total_video_dur=timeline["total_dur"],
                 )
             ch_mp4s.append(ch_mp4)
     finally:

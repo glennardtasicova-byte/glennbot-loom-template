@@ -65,6 +65,48 @@ class SvgPipelineSpec:
 
 
 @dataclass
+class SvgStingerSpec:
+    """
+    Full-bleed 1920x1080 After Effects-style kinetic chapter/channel bumper (~1.6s–2.4s).
+    Features giant kinetic watermark index (`01`, `02`, `03`), animated vector icon medallion
+    with orbital HUD rings, neon laser line sweep, and masked kinetic typography reveal.
+    """
+    index_label: str               # e.g. "01", "02", "03"
+    eyebrow: str                   # e.g. "LIVE CHANNEL 01 OF 03"
+    title: str                     # e.g. "Facebook Messenger"
+    subtitle: str                  # e.g. "Live Webhook Trigger • Context-Aware Gemini AI"
+    icon: str = "chat"             # "messenger" | "instagram" | "whatsapp" | "ai" | "webhook" | "sheet" | "bolt" | "chat"
+    accent: str = "#00F0FF"        # Primary neon glow color
+    accent2: str = "#10B981"       # Secondary gradient accent
+
+
+@dataclass
+class SvgImpactCard:
+    """Single animated KPI card inside `SvgImpactGridSpec`."""
+    target_value: float
+    title: str
+    subtitle: str
+    prefix: str = ""
+    suffix: str = ""
+    decimals: int = 0
+    icon: str = "bolt"
+    accent: str = "#00F0FF"
+
+
+@dataclass
+class SvgImpactGridSpec:
+    """
+    Full-bleed 1920x1080 After Effects-style animated KPI & Results Dashboard (3–4 cards).
+    Features staggered spring-pop glass cards, radial SVG progress rings, rolling odometers,
+    emerald verified checkmarks, and a glowing data-pulse ribbon.
+    """
+    eyebrow: str
+    title: str
+    cards: List[SvgImpactCard]
+    footer_note: str = "GLENNBOT AUTOMATIONS  •  PRODUCTION RESULTS VERIFIED LIVE"
+
+
+@dataclass
 class SvgMetricOverlaySpec:
     """
     Transparent RGBA rolling odometer + circular SVG ring + checkmark badge
@@ -570,6 +612,12 @@ _SVG_ICON_PATHS: Dict[str, str] = {
     "ai": '<path d="M12 2a4 4 0 0 1 4 4v2h2a4 4 0 0 1 0 8h-2v2a4 4 0 0 1-8 0v-2H6a4 4 0 0 1 0-8h2V6a4 4 0 0 1 4-4Z"/><circle cx="12" cy="12" r="2.2"/>',
     "chat": '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
     "bolt": '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    "messenger": '<path d="M12 2C6.48 2 2 6.14 2 11.25c0 2.9 1.45 5.49 3.72 7.18V22l3.42-1.88c.91.25 1.87.38 2.86.38 5.52 0 10-4.14 10-9.25S17.52 2 12 2z"/><polyline points="7.5 13.5 10.7 10.1 13.2 12.6 16.5 9.2"/>',
+    "instagram": '<rect width="18" height="18" x="3" y="3" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.4" cy="6.6" r="1"/>',
+    "whatsapp": '<path d="M3 21l1.65-3.8A8.5 8.5 0 1 1 8.8 19.85L3 21z"/><path d="M9.5 9.2c.2-.4.5-.5.8-.5h.6c.2 0 .4.1.5.4l.7 1.7c.1.3 0 .5-.1.7l-.5.6c-.1.1-.2.3-.1.5.4.8 1.2 1.6 2 2 .2.1.4 0 .5-.1l.6-.5c.2-.2.5-.2.7-.1l1.7.7c.3.1.4.3.4.5v.6c0 .3-.2.6-.5.8-.6.4-1.6.5-2.7.1-1.9-.7-3.9-2.7-4.6-4.6-.4-1.1-.3-2.1.1-2.7z"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>',
+    "layers": '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/>',
+    "globe": '<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
 }
 
 
@@ -839,6 +887,425 @@ def build_svg_pipeline_html(spec: SvgPipelineSpec, profile_img: Optional[Path] =
     document.getElementById("mRing").style.strokeDashoffset = (126 * (1 - rollP)).toFixed(1);
     const chkP = easeOutExpo(clamp((rollP - 0.65) / 0.35));
     document.getElementById("mCheck").style.strokeDashoffset = (32 * (1 - chkP)).toFixed(1);
+  }};
+</script>
+</body>
+</html>
+"""
+
+
+def build_svg_stinger_html(spec: SvgStingerSpec, profile_img: Optional[Path] = None) -> str:
+    """
+    After Effects-style kinetic chapter/channel bumper (~1.6s–2.4s).
+    Features giant kinetic watermark number, neon speed-lines, orbital icon medallion,
+    masked kinetic title reveal, and laser underline sweep.
+    """
+    prof_uri = _file_to_data_uri(profile_img)
+    icon_svg = _SVG_ICON_PATHS.get(spec.icon, _SVG_ICON_PATHS["chat"])
+    cfg_json = json.dumps({
+        "index_label": spec.index_label,
+        "eyebrow": spec.eyebrow,
+        "title": spec.title,
+        "subtitle": spec.subtitle,
+        "accent": spec.accent,
+        "accent2": spec.accent2,
+    })
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    width: 1920px; height: 1080px; overflow: hidden;
+    background: #050B14;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: #F8FAFC;
+  }}
+  #stage {{
+    position: relative; width: 1920px; height: 1080px; overflow: hidden;
+    background:
+      radial-gradient(880px 520px at 36% 45%, {spec.accent}24, transparent 70%),
+      radial-gradient(760px 440px at 74% 52%, {spec.accent2}1C, transparent 72%),
+      linear-gradient(rgba(0, 240, 255, 0.038) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0, 240, 255, 0.038) 1px, transparent 1px),
+      #050B14;
+    background-size: 100% 100%, 100% 100%, 64px 64px, 64px 64px, 100% 100%;
+  }}
+  svg#fxSvg {{ position: absolute; inset: 0; width: 1920px; height: 1080px; }}
+  #bgIndex {{
+    position: absolute; right: 110px; top: 120px;
+    font-size: 380px; font-weight: 900; line-height: 0.9;
+    letter-spacing: -0.05em;
+    color: transparent;
+    -webkit-text-stroke: 3px {spec.accent}3A;
+    text-shadow: 0 0 60px {spec.accent}22;
+    user-select: none;
+  }}
+  #wmBadge {{
+    position: absolute; top: 52px; right: 64px;
+    width: 58px; height: 58px; border-radius: 50%; object-fit: cover;
+    border: 2px solid #00F0FF; box-shadow: 0 0 20px rgba(0, 240, 255, 0.35);
+    display: {"block" if prof_uri else "none"};
+  }}
+  #contentRow {{
+    position: absolute; left: 160px; right: 160px; top: 245px;
+    display: flex; align-items: center; gap: 62px;
+  }}
+  #iconCard {{
+    position: relative; width: 224px; height: 224px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+  }}
+  #textCol {{ flex: 1; min-width: 0; }}
+  #eyebrow {{
+    display: inline-flex; align-items: center; gap: 12px;
+    padding: 9px 24px; border-radius: 999px;
+    font-size: 20px; font-weight: 800; letter-spacing: 0.13em; text-transform: uppercase;
+    color: {spec.accent};
+    background: rgba(11, 19, 36, 0.90);
+    border: 2px solid {spec.accent}AA;
+    box-shadow: 0 0 26px {spec.accent}30;
+    margin-bottom: 24px;
+  }}
+  #eyDot {{ width: 11px; height: 11px; border-radius: 50%; background: {spec.accent2}; box-shadow: 0 0 12px {spec.accent2}; }}
+  .maskBox {{ overflow: hidden; padding: 4px 0; }}
+  #title {{
+    font-size: 78px; font-weight: 900; letter-spacing: -0.025em; line-height: 1.06;
+    text-shadow: 0 10px 30px rgba(0, 0, 0, 0.72);
+    margin-bottom: 22px;
+  }}
+  #laserWrap {{
+    width: 640px; height: 6px; border-radius: 999px; overflow: hidden;
+    background: rgba(255, 255, 255, 0.08); margin-bottom: 24px;
+  }}
+  #laserBar {{
+    width: 100%; height: 100%;
+    background: linear-gradient(90deg, {spec.accent}, {spec.accent2});
+    transform-origin: left center;
+    box-shadow: 0 0 20px {spec.accent};
+  }}
+  #subtitle {{
+    font-size: 30px; font-weight: 600; color: #CBD5E1; line-height: 1.3;
+    max-width: 1180px;
+  }}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="bgIndex"></div>
+  <img id="wmBadge" src="{prof_uri}" alt="" />
+
+  <svg id="fxSvg" viewBox="0 0 1920 1080">
+    <defs>
+      <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+        <feGaussianBlur stdDeviation="5" result="b" />
+        <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+      </filter>
+      <linearGradient id="speedGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="{spec.accent}" stop-opacity="0" />
+        <stop offset="55%" stop-color="{spec.accent}" stop-opacity="0.85" />
+        <stop offset="100%" stop-color="{spec.accent2}" stop-opacity="0" />
+      </linearGradient>
+    </defs>
+    <!-- Kinetic horizontal speed streaks -->
+    <g id="speedLines" filter="url(#glow)">
+      <rect id="sl1" x="-500" y="168" width="520" height="3" rx="2" fill="url(#speedGrad)" />
+      <rect id="sl2" x="-680" y="758" width="680" height="3.5" rx="2" fill="url(#speedGrad)" />
+      <rect id="sl3" x="-420" y="810" width="420" height="2" rx="1" fill="url(#speedGrad)" />
+    </g>
+    <g id="sparks"></g>
+  </svg>
+
+  <div id="contentRow">
+    <div id="iconCard">
+      <svg width="224" height="224" viewBox="0 0 224 224">
+        <defs>
+          <filter id="iglow" x="-40%" y="-40%" width="180%" height="180%">
+            <feGaussianBlur stdDeviation="5" result="b" />
+            <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+        </defs>
+        <circle id="ping" cx="112" cy="112" r="78" fill="none" stroke="{spec.accent}" stroke-width="2.5" opacity="0" />
+        <g id="orbitOuter" transform="translate(112, 112)">
+          <circle r="102" fill="none" stroke="{spec.accent}" stroke-opacity="0.45" stroke-width="2.5" stroke-dasharray="68 24 16 24" />
+        </g>
+        <g id="orbitInner" transform="translate(112, 112)" filter="url(#iglow)">
+          <circle r="86" fill="rgba(11,19,36,0.92)" stroke="{spec.accent}" stroke-width="3" stroke-dasharray="130 34" />
+        </g>
+        <g id="iconGlyph" transform="translate(64, 64) scale(4.0)" fill="none" stroke="#F8FAFC" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" filter="url(#iglow)">
+          {icon_svg}
+        </g>
+      </svg>
+    </div>
+    <div id="textCol">
+      <div id="eyebrow"><span id="eyDot"></span><span id="eyText"></span></div>
+      <div class="maskBox"><div id="title"></div></div>
+      <div id="laserWrap"><div id="laserBar"></div></div>
+      <div class="maskBox"><div id="subtitle"></div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const CFG = {cfg_json};
+  {_SHARED_JS_EASING}
+
+  document.getElementById("bgIndex").textContent = CFG.index_label;
+  document.getElementById("eyText").textContent = CFG.eyebrow;
+  document.getElementById("title").textContent = CFG.title;
+  document.getElementById("subtitle").textContent = CFG.subtitle;
+
+  const spG = document.getElementById("sparks");
+  const sparks = [];
+  let seed = 909;
+  const rnd = () => {{ seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; }};
+  for (let i = 0; i < 20; i++) {{
+    const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    c.setAttribute("r", (2.0 + rnd() * 3.5).toFixed(1));
+    c.setAttribute("fill", rnd() < 0.4 ? CFG.accent2 : CFG.accent);
+    c.setAttribute("filter", "url(#glow)");
+    spG.appendChild(c);
+    sparks.push({{ el: c, x0: rnd()*1920, y0: 90 + rnd()*760, vx: 90 + rnd()*180, ph: rnd()*6.28, a: 0.22 + rnd()*0.45 }});
+  }}
+
+  window.renderAt = function(t, dur) {{
+    const u = clamp(t / Math.max(0.01, dur));
+
+    // Giant kinetic watermark index glide
+    const idxP = easeOutExpo(clamp(t / 0.55));
+    document.getElementById("bgIndex").style.opacity = (0.85 * idxP).toFixed(3);
+    document.getElementById("bgIndex").style.transform = `translateX(${{((1 - idxP) * 140 - u * 28).toFixed(1)}}px)`;
+
+    // Orbital icon medallion pop & continuous spin
+    const icP = easeOutBack(clamp(t / 0.45), 1.45);
+    document.getElementById("iconCard").style.transform = `scale(${{(0.55 + 0.45 * icP).toFixed(4)}})`;
+    document.getElementById("iconCard").style.opacity = easeOutCubic(t / 0.28).toFixed(3);
+    document.getElementById("orbitOuter").setAttribute("transform", `translate(112, 112) rotate(${{(t * 48).toFixed(2)}})`);
+    document.getElementById("orbitInner").setAttribute("transform", `translate(112, 112) rotate(${{(-t * 72).toFixed(2)}})`);
+
+    const pU = clamp((t - 0.14) / 0.85);
+    document.getElementById("ping").setAttribute("r", (82 + 46 * easeOutExpo(pU)).toFixed(1));
+    document.getElementById("ping").setAttribute("opacity", ((1 - pU) * 0.85).toFixed(3));
+
+    // Kinetic text reveals
+    const eyP = easeOutExpo(clamp((t - 0.08) / 0.34));
+    document.getElementById("eyebrow").style.opacity = eyP.toFixed(3);
+    document.getElementById("eyebrow").style.transform = `translateX(${{((1 - eyP) * -44).toFixed(1)}}px)`;
+
+    const tiP = easeOutExpo(clamp((t - 0.15) / 0.42));
+    document.getElementById("title").style.opacity = clamp(tiP * 1.4).toFixed(3);
+    document.getElementById("title").style.transform = `translateY(${{((1 - tiP) * 84).toFixed(1)}}px)`;
+
+    const laP = easeOutExpo(clamp((t - 0.24) / 0.48));
+    document.getElementById("laserBar").style.transform = `scaleX(${{laP.toFixed(4)}})`;
+
+    const subP = easeOutCubic(clamp((t - 0.30) / 0.38));
+    document.getElementById("subtitle").style.opacity = subP.toFixed(3);
+    document.getElementById("subtitle").style.transform = `translateY(${{((1 - subP) * 32).toFixed(1)}}px)`;
+
+    // Speed lines sweeping cleanly left -> right
+    const s1 = easeOutCubic(clamp(t / 1.10));
+    const s2 = easeOutCubic(clamp((t - 0.12) / 1.25));
+    const s3 = easeOutCubic(clamp((t - 0.22) / 1.15));
+    document.getElementById("sl1").setAttribute("x", (-520 + 2650 * s1).toFixed(1));
+    document.getElementById("sl2").setAttribute("x", (-680 + 2800 * s2).toFixed(1));
+    document.getElementById("sl3").setAttribute("x", (-420 + 2500 * s3).toFixed(1));
+
+    // Floating horizontal motion sparks
+    sparks.forEach((sp) => {{
+      const x = (sp.x0 + t * sp.vx) % 1920;
+      const y = sp.y0 + Math.sin(t * 3.0 + sp.ph) * 8;
+      sp.el.setAttribute("cx", x.toFixed(1));
+      sp.el.setAttribute("cy", y.toFixed(1));
+      sp.el.setAttribute("opacity", (sp.a * (0.6 + 0.4 * Math.sin(t * 4.0 + sp.ph))).toFixed(3));
+    }});
+  }};
+</script>
+</body>
+</html>
+"""
+
+
+def build_svg_impact_grid_html(spec: SvgImpactGridSpec, profile_img: Optional[Path] = None) -> str:
+    """
+    After Effects-style animated KPI & Results Dashboard (3 or 4 cards) with
+    radial SVG progress rings, rolling odometers, emerald checkmarks, and pulse ribbon.
+    """
+    prof_uri = _file_to_data_uri(profile_img)
+    cards_data = [
+        {
+            "target": c.target_value,
+            "prefix": c.prefix,
+            "suffix": c.suffix,
+            "decimals": c.decimals,
+            "title": c.title,
+            "subtitle": c.subtitle,
+            "accent": c.accent,
+            "icon_svg": _SVG_ICON_PATHS.get(c.icon, _SVG_ICON_PATHS["bolt"]),
+        }
+        for c in spec.cards[:4]
+    ]
+    cfg_json = json.dumps({
+        "eyebrow": spec.eyebrow,
+        "title": spec.title,
+        "cards": cards_data,
+        "footer_note": spec.footer_note,
+    })
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    width: 1920px; height: 1080px; overflow: hidden;
+    background: #050B14;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: #F8FAFC;
+  }}
+  #stage {{
+    position: relative; width: 1920px; height: 1080px; overflow: hidden;
+    background:
+      radial-gradient(960px 560px at 50% 42%, rgba(0, 240, 255, 0.14), transparent 72%),
+      radial-gradient(740px 420px at 50% 72%, rgba(16, 185, 129, 0.11), transparent 72%),
+      linear-gradient(rgba(0, 240, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0, 240, 255, 0.035) 1px, transparent 1px),
+      #050B14;
+    background-size: 100% 100%, 100% 100%, 64px 64px, 64px 64px, 100% 100%;
+  }}
+  #header {{
+    position: absolute; top: 72px; left: 96px; right: 96px;
+    display: flex; align-items: center; justify-content: space-between;
+  }}
+  #eyebrow {{
+    display: inline-flex; align-items: center; gap: 10px;
+    padding: 7px 22px; border-radius: 999px; font-size: 18px; font-weight: 800;
+    letter-spacing: 0.11em; text-transform: uppercase; color: #00F0FF;
+    background: rgba(0, 240, 255, 0.10); border: 1.5px solid rgba(0, 240, 255, 0.65);
+    margin-bottom: 14px;
+  }}
+  #title {{ font-size: 48px; font-weight: 900; letter-spacing: -0.02em; }}
+  #wmBadge {{
+    width: 66px; height: 66px; border-radius: 50%; object-fit: cover;
+    border: 2px solid #00F0FF; box-shadow: 0 0 24px rgba(0, 240, 255, 0.36);
+    display: {"block" if prof_uri else "none"};
+  }}
+  #cardsRow {{
+    position: absolute; top: 274px; left: 96px; right: 96px;
+    display: grid; grid-template-columns: repeat({len(cards_data)}, 1fr); gap: 32px;
+  }}
+  .kpiCard {{
+    position: relative; padding: 34px 30px 36px; border-radius: 24px;
+    background: rgba(11, 19, 36, 0.94);
+    border: 2px solid rgba(0, 240, 255, 0.38);
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.62);
+    display: flex; flex-direction: column; align-items: flex-start;
+    overflow: hidden;
+  }}
+  .cardTop {{ width: 100%; display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }}
+  .kpiVal {{
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 64px; font-weight: 900; line-height: 1.0; margin-bottom: 14px;
+    letter-spacing: -0.02em;
+  }}
+  .kpiTitle {{ font-size: 25px; font-weight: 800; color: #F8FAFC; margin-bottom: 8px; }}
+  .kpiSub {{ font-size: 18px; font-weight: 600; color: #94A3B8; line-height: 1.35; }}
+  #footerRibbon {{
+    position: absolute; left: 96px; right: 96px; top: 752px;
+    display: flex; align-items: center; justify-content: center; gap: 16px;
+    padding: 16px 32px; border-radius: 16px;
+    background: rgba(11, 19, 36, 0.90); border: 1.5px solid rgba(16, 185, 129, 0.55);
+    box-shadow: 0 0 28px rgba(16, 185, 129, 0.18);
+  }}
+  #footDot {{ width: 12px; height: 12px; border-radius: 50%; background: #10B981; box-shadow: 0 0 14px #10B981; }}
+  #footTxt {{ font-size: 19px; font-weight: 800; letter-spacing: 0.10em; color: #E2E8F0; text-transform: uppercase; }}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="header">
+    <div>
+      <div id="eyebrow"></div>
+      <div id="title"></div>
+    </div>
+    <img id="wmBadge" src="{prof_uri}" alt="" />
+  </div>
+  <div id="cardsRow"></div>
+  <div id="footerRibbon"><span id="footDot"></span><span id="footTxt"></span></div>
+</div>
+
+<script>
+  const CFG = {cfg_json};
+  {_SHARED_JS_EASING}
+
+  document.getElementById("eyebrow").textContent = CFG.eyebrow;
+  document.getElementById("title").textContent = CFG.title;
+  document.getElementById("footTxt").textContent = CFG.footer_note;
+
+  const row = document.getElementById("cardsRow");
+  const cardEls = [];
+  CFG.cards.forEach((c, idx) => {{
+    const el = document.createElement("div");
+    el.className = "kpiCard";
+    el.style.borderColor = c.accent + "70";
+    el.innerHTML = `
+      <div class="cardTop">
+        <svg width="78" height="78" viewBox="0 0 78 78">
+          <circle cx="39" cy="39" r="34" fill="${{c.accent}}18" stroke="rgba(255,255,255,0.12)" stroke-width="3" />
+          <circle class="ringProg" cx="39" cy="39" r="34" fill="none" stroke="${{c.accent}}" stroke-width="3.6"
+                  stroke-linecap="round" transform="rotate(-90 39 39)" stroke-dasharray="214" stroke-dashoffset="214" />
+          <g transform="translate(23, 23) scale(1.33)" fill="none" stroke="${{c.accent}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            ${{c.icon_svg}}
+          </g>
+        </svg>
+        <svg width="36" height="36" viewBox="0 0 36 36" class="chkWrap" opacity="0">
+          <circle cx="18" cy="18" r="15" fill="rgba(16,185,129,0.20)" stroke="#10B981" stroke-width="2" />
+          <path class="chkPath" d="M 11 18.5 L 16 23.5 L 25.5 13.5" fill="none" stroke="#10B981" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="24" stroke-dashoffset="24" />
+        </svg>
+      </div>
+      <div class="kpiVal" style="color:${{c.accent}}">0</div>
+      <div class="kpiTitle">${{c.title}}</div>
+      <div class="kpiSub">${{c.subtitle}}</div>
+    `;
+    row.appendChild(el);
+    cardEls.push({{
+      el, cfg: c,
+      ring: el.querySelector(".ringProg"),
+      val: el.querySelector(".kpiVal"),
+      chkW: el.querySelector(".chkWrap"),
+      chkP: el.querySelector(".chkPath"),
+    }});
+  }});
+
+  window.renderAt = function(t, dur) {{
+    const hp = easeOutCubic(t / 0.40);
+    document.getElementById("header").style.opacity = hp.toFixed(3);
+    document.getElementById("header").style.transform = `translateY(${{((1 - hp) * 20).toFixed(1)}}px)`;
+
+    cardEls.forEach((cd, i) => {{
+      const t0 = 0.16 + i * 0.16;
+      const inP = clamp((t - t0) / 0.50);
+      const sc = 0.80 + 0.20 * easeOutBack(inP, 1.32);
+      const ty = (1 - easeOutCubic(inP)) * 34;
+      cd.el.style.opacity = easeOutCubic(inP).toFixed(3);
+      cd.el.style.transform = `translateY(${{ty.toFixed(1)}}px) scale(${{sc.toFixed(4)}})`;
+
+      const rollP = easeOutExpo(clamp((t - (t0 + 0.10)) / 1.15));
+      const cur = cd.cfg.target * rollP;
+      cd.val.textContent = `${{cd.cfg.prefix}}${{cur.toFixed(cd.cfg.decimals)}}${{cd.cfg.suffix}}`;
+      cd.ring.style.strokeDashoffset = (214 * (1 - rollP)).toFixed(1);
+
+      const cp = easeOutExpo(clamp((t - (t0 + 0.72)) / 0.36));
+      cd.chkW.setAttribute("opacity", cp.toFixed(3));
+      cd.chkP.style.strokeDashoffset = (24 * (1 - cp)).toFixed(1);
+    }});
+
+    const fp = easeOutCubic(clamp((t - 0.85) / 0.45));
+    const fr = document.getElementById("footerRibbon");
+    fr.style.opacity = fp.toFixed(3);
+    fr.style.transform = `translateY(${{((1 - fp) * 22).toFixed(1)}}px)`;
   }};
 </script>
 </body>

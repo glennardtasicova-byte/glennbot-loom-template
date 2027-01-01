@@ -683,7 +683,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div class="card">
             <div class="card-head"><div class="card-title"><span class="step-badge green">Q7</span> Local Motion Graphics &amp; Frame Rate (Zero API Keys)</div></div>
             <div class="options">
-              <label class="opt selected"><input type="radio" name="motion_preset" value="ae_svg" checked /><div><div class="opt-title">After Effects-Style SVG + Full Motion FX <span class="rec">Recommended</span></div><div class="opt-sub">Rotating vector HUD intro/outro, animated SVG workflow pipeline diagrams, flowing data packets, rolling metric counters, 3D tilt, focus boxes, click ripples &amp; bouncy captions.</div></div></label>
+              <label class="opt selected"><input type="radio" name="motion_preset" value="ae_svg" checked /><div><div class="opt-title">After Effects-Style SVG + Full Motion FX <span class="rec">Recommended</span></div><div class="opt-sub">Rotating vector HUD intro/outro, kinetic channel stinger bumpers, animated SVG workflow pipeline &amp; KPI impact grids, rolling metric counters, live bezel progress bar, 3D tilt, focus boxes, click ripples &amp; bouncy captions.</div></div></label>
               <label class="opt"><input type="radio" name="motion_preset" value="full_motion" /><div><div class="opt-title">Fast Python Motion FX (No Browser Vector Pass)</div><div class="opt-sub">Particles, light sheen, subtle 3D tilt, focus boxes, click ripples, callouts &amp; spring captions rendered purely in OpenCV/Pillow.</div></div></label>
               <label class="opt"><input type="radio" name="motion_preset" value="subtle_motion" /><div><div class="opt-title">Clean &amp; Subtle Motion</div><div class="opt-sub">Smooth cosine zooms, intro sheen &amp; spring-pop captions only.</div></div></label>
               <label class="opt"><input type="radio" name="motion_preset" value="off" /><div><div class="opt-title">Classic Flat Style</div><div class="opt-sub">Standard studio framing &amp; clean fades without motion FX.</div></div></label>
@@ -698,8 +698,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <div style="display:flex; align-items:flex-end;">
                 <label style="display:flex; align-items:center; gap:9px; cursor:pointer; padding:10px 12px; border-radius:9px; border:1px solid rgba(148,163,184,0.28); background:rgba(5,11,20,0.85); width:100%; font-size:13px; color:var(--sub);">
-                  <input type="checkbox" id="showWaveformChk" name="show_waveform" style="accent-color:var(--cyan); width:16px; height:16px;" />
-                  <span>Show live voice waveform pill (great for Voice AI demos)</span>
+                  <input type="checkbox" id="showWaveformChk" name="show_waveform" checked style="accent-color:var(--cyan); width:16px; height:16px;" />
+                  <span>Show live voice-reactive neon waveform pill in bottom-right bezel</span>
                 </label>
               </div>
             </div>
@@ -1682,7 +1682,7 @@ def run_studio_server(
                     "branding_mode": payload.get("branding_mode", "full_branding"),
                     "motion_preset": payload.get("motion_preset", "ae_svg"),
                     "target_fps": int(payload.get("target_fps", 30)),
-                    "show_waveform": bool(payload.get("show_waveform", False)),
+                    "show_waveform": bool(payload.get("show_waveform", True)),
                     "title_mode": payload.get("title_mode", "auto"),
                     "custom_title": str(payload.get("custom_title", "")).strip(),
                     "custom_cta": str(payload.get("custom_cta", "")).strip(),

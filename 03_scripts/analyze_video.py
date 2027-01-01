@@ -117,7 +117,14 @@ def draw_pixel_grid(frame_bgr: np.ndarray, timestamp_sec: float, grid_step: int 
     return out
 
 
-def sample_keyframes(video_path: Path, inspect_dir: Path, interval_sec: float = 2.5, max_grid_frames: int = 80) -> List[str]:
+def sample_keyframes(
+    video_path: Path,
+    inspect_dir: Path,
+    interval_sec: float = 1.8,
+    max_grid_frames: int = 180,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+) -> List[str]:
     inspect_dir.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -127,10 +134,14 @@ def sample_keyframes(video_path: Path, inspect_dir: Path, interval_sec: float = 
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     duration = total_frames / fps
 
-    step = max(interval_sec, duration / max_grid_frames) if duration > 0 else interval_sec
+    t_start = max(0.0, start_sec) if start_sec is not None else 0.5
+    t_end = min(duration - 0.05, end_sec) if end_sec is not None else max(0.6, duration - 0.1)
+    span = max(0.1, t_end - t_start)
+
+    step = max(interval_sec, span / max_grid_frames) if span > 0 else interval_sec
     timestamps = []
-    t = 0.5
-    while t < max(0.6, duration - 0.1):
+    t = t_start
+    while t <= t_end:
         timestamps.append(t)
         t += step
 
@@ -173,7 +184,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Probe raw Loom video and extract pixel-grid keyframes.")
     parser.add_argument("--project-dir", required=True, help="Local Loom video project root folder.")
     parser.add_argument("--video", default=None, help="Optional filename inside 01_raw_video/.")
-    parser.add_argument("--interval", type=float, default=2.5, help="Keyframe sampling interval in seconds.")
+    parser.add_argument("--interval", type=float, default=1.8, help="Keyframe sampling interval in seconds.")
+    parser.add_argument("--start", type=float, default=None, help="Optional range start in seconds (for fine boundary inspection).")
+    parser.add_argument("--end", type=float, default=None, help="Optional range end in seconds (for fine boundary inspection).")
     args = parser.parse_args()
 
     project_dir = Path(args.project_dir).resolve()
@@ -195,7 +208,7 @@ def main() -> None:
             level="info",
         )
 
-    frames = sample_keyframes(raw_video, inspect_dir, interval_sec=args.interval)
+    frames = sample_keyframes(raw_video, inspect_dir, interval_sec=args.interval, start_sec=args.start, end_sec=args.end)
     meta["sampled_frame_count"] = len(frames)
 
     info_json = plan_dir / "video_info.json"
