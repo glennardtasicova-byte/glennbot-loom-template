@@ -23,7 +23,7 @@ Fixed 6-folder project template, bundled **GlennBot Automations** brand assets, 
 ## 100% Free Local Stack (Zero Paid APIs)
 
 - **Python 3** + **OpenCV** + **NumPy** + **Pillow** + **FFmpeg / FFprobe**
-- **100% Local Zero-API Motion Graphics (`03_scripts/motion_fx.py`)** — Drifting ambient particles, diagonal cyan light-sheen sweep, subtle Screen Studio 3D perspective tilt, motion-tracked spotlight focus boxes, dual click ripples, spring-pop callout badges, live voice waveform pill, spring-pop `.ass` captions, and `30fps / 60fps` output
+- **100% Local Zero-API Motion Graphics (`03_scripts/motion_fx.py` + `03_scripts/svg_motion.py`)** — After Effects-style rotating vector HUD intro/outro, animated SVG architecture pipeline diagrams (`stroke-dashoffset` Bezier draw-on + flowing glowing data packets + node checkmarks + rolling odometer), transparent RGBA metric/toast overlays (via local Edge/Playwright), subtle 3D tilt, spotlight focus boxes, click ripples, live voice waveform pill, spring-pop `.ass` captions, and `30fps / 60fps` output
 - **`edge-tts`** — Free Microsoft Neural TTS (`en-US-AndrewNeural`, `WordBoundary` timestamps) for silent demos
 - **`faster-whisper`** — Local CPU word-level transcription & alignment (`word_timestamps=True`)
 - **Procedural Audio (`numpy` + `wave`)** — Synthesized dark-tech ambient BGM, glass UI chimes, and transition whooshes, mastered with FFmpeg `sidechaincompress` ducking + `-14 LUFS` `loudnorm`

@@ -683,8 +683,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div class="card">
             <div class="card-head"><div class="card-title"><span class="step-badge green">Q7</span> Local Motion Graphics &amp; Frame Rate (Zero API Keys)</div></div>
             <div class="options">
-              <label class="opt selected"><input type="radio" name="motion_preset" value="full_motion" checked /><div><div class="opt-title">Full SaaS Motion Graphics <span class="rec">Recommended</span></div><div class="opt-sub">Intro/outro particles &amp; cyan light sheen, subtle 3D tilt, spotlight focus boxes, click ripples, spring callout badges &amp; bouncy karaoke captions.</div></div></label>
-              <label class="opt"><input type="radio" name="motion_preset" value="subtle_motion" /><div><div class="opt-title">Clean &amp; Subtle Motion</div><div class="opt-sub">Smooth cosine zooms, intro sheen &amp; spring-pop captions only (no 3D tilt or callout overlays).</div></div></label>
+              <label class="opt selected"><input type="radio" name="motion_preset" value="ae_svg" checked /><div><div class="opt-title">After Effects-Style SVG + Full Motion FX <span class="rec">Recommended</span></div><div class="opt-sub">Rotating vector HUD intro/outro, animated SVG workflow pipeline diagrams, flowing data packets, rolling metric counters, 3D tilt, focus boxes, click ripples &amp; bouncy captions.</div></div></label>
+              <label class="opt"><input type="radio" name="motion_preset" value="full_motion" /><div><div class="opt-title">Fast Python Motion FX (No Browser Vector Pass)</div><div class="opt-sub">Particles, light sheen, subtle 3D tilt, focus boxes, click ripples, callouts &amp; spring captions rendered purely in OpenCV/Pillow.</div></div></label>
+              <label class="opt"><input type="radio" name="motion_preset" value="subtle_motion" /><div><div class="opt-title">Clean &amp; Subtle Motion</div><div class="opt-sub">Smooth cosine zooms, intro sheen &amp; spring-pop captions only.</div></div></label>
               <label class="opt"><input type="radio" name="motion_preset" value="off" /><div><div class="opt-title">Classic Flat Style</div><div class="opt-sub">Standard studio framing &amp; clean fades without motion FX.</div></div></label>
             </div>
             <div class="grid-2" style="margin-top:12px;">
@@ -939,7 +940,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         const defaults = {
           video_goal: "client_demo", audio_mode: "auto_detect",
           captions_mode: "full_captions_and_callouts", pacing_mode: "smart_trim",
-          branding_mode: "full_branding", motion_preset: "full_motion",
+          branding_mode: "full_branding", motion_preset: "ae_svg",
         };
         Object.entries(defaults).forEach(([k, v]) => {
           const r = document.querySelector(`input[name="${k}"][value="${v}"]`);
@@ -1069,7 +1070,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         captions_mode: fd.get("captions_mode"),
         pacing_mode: fd.get("pacing_mode"),
         branding_mode: fd.get("branding_mode"),
-        motion_preset: fd.get("motion_preset") || "full_motion",
+        motion_preset: fd.get("motion_preset") || "ae_svg",
         target_fps: parseInt(fd.get("target_fps") || "30", 10),
         show_waveform: document.getElementById("showWaveformChk").checked,
         title_mode: fd.get("title_mode"),
@@ -1679,7 +1680,7 @@ def run_studio_server(
                     "captions_mode": payload.get("captions_mode", "full_captions_and_callouts"),
                     "pacing_mode": payload.get("pacing_mode", "smart_trim"),
                     "branding_mode": payload.get("branding_mode", "full_branding"),
-                    "motion_preset": payload.get("motion_preset", "full_motion"),
+                    "motion_preset": payload.get("motion_preset", "ae_svg"),
                     "target_fps": int(payload.get("target_fps", 30)),
                     "show_waveform": bool(payload.get("show_waveform", False)),
                     "title_mode": payload.get("title_mode", "auto"),

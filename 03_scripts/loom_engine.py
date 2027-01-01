@@ -59,6 +59,20 @@ from motion_fx import (  # noqa: E402
     render_click_ripple,
     render_focus_box,
 )
+from svg_motion import (  # noqa: E402
+    HeadlessSvgRenderer,
+    SvgCheckToastSpec,
+    SvgMetricOverlaySpec,
+    SvgPipelineNode,
+    SvgPipelineSpec,
+    build_svg_intro_or_outro_html,
+    build_svg_overlay_html,
+    build_svg_pipeline_html,
+    composite_bgra_onto_bgr,
+    is_svg_renderer_available,
+    render_svg_chapter_mp4,
+    render_svg_single_frame,
+)
 
 # ==============================================================================
 # 1. BRAND CONSTANTS & CROSS-PLATFORM FONT LOADER
@@ -191,6 +205,7 @@ class MicroClip:
     focus_boxes: List[FocusBoxSpec] = field(default_factory=list)
     click_ripples: List[ClickRippleSpec] = field(default_factory=list)
     callouts: List[CalloutBadgeSpec] = field(default_factory=list)
+    svg_overlays: List = field(default_factory=list)  # List[SvgMetricOverlaySpec | SvgCheckToastSpec]
     tilt_3d: Optional[Tilt3DSpec] = None
     frame_filter: Optional[Callable[[np.ndarray, float], np.ndarray]] = None
     weight: float = 1.0
@@ -209,8 +224,9 @@ class BeatSpec:
 @dataclass
 class ChapterSpec:
     ch_id: str
-    kind: str  # "intro", "demo", "outro"
+    kind: str  # "intro", "demo", "svg_pipeline", "outro"
     beats: List[BeatSpec]
+    svg_pipeline: Optional[SvgPipelineSpec] = None
     lower_third_title: Optional[str] = None
     lower_third_sub: Optional[str] = None
     l3_start: float = 0.30
@@ -246,7 +262,7 @@ class ProjectConfig:
     voice: str = DEFAULT_VOICE
     voice_rate: str = DEFAULT_VOICE_RATE
     fps: int = FPS
-    motion_preset: str = "full_motion"  # "full_motion" | "subtle_motion" | "off"
+    motion_preset: str = "ae_svg"  # "ae_svg" | "full_motion" | "subtle_motion" | "off"
     show_waveform: bool = False
     crop_presets: Dict[str, CropPreset] = field(default_factory=lambda: dict(DEFAULT_CROP_PRESETS))
     casing_map: Dict[str, str] = field(default_factory=dict)
@@ -1395,10 +1411,10 @@ def compose_studio_frame(
     frame = chrome["bg_bgr"].copy()
     bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
 
-    # Optional subtle Screen Studio 3D perspective tilt when motion_preset == "full_motion"
+    # Optional subtle Screen Studio 3D perspective tilt when motion_preset in ("ae_svg", "full_motion")
     use_tilt = False
     yaw_deg, pitch_deg = 0.0, 0.0
-    if motion_preset == "full_motion":
+    if motion_preset in ("ae_svg", "full_motion"):
         t_spec = clip.tilt_3d or Tilt3DSpec(max_yaw_deg=1.8, max_pitch_deg=0.7, mode="auto_follow")
         yaw_deg, pitch_deg = compute_subtle_tilt_angles(u, z, clip.zoom.fx, clip.zoom.fy, t_spec)
         use_tilt = (abs(yaw_deg) >= 0.08 or abs(pitch_deg) >= 0.08)
@@ -1506,7 +1522,7 @@ def render_intro_or_outro_frame(
     frame = subpixel_zoom_crop(cover_canvas, OUT_W, OUT_H, z, 0.5, 0.48)
 
     if particles is not None and motion_preset != "off":
-        p_intensity = 1.0 if motion_preset == "full_motion" else 0.55
+        p_intensity = 1.0 if motion_preset in ("ae_svg", "full_motion") else 0.55
         particles.render_onto(frame, t, intensity=p_intensity)
 
     b_prog = ease_out_cubic(min(1.0, t / 0.55))
@@ -1622,6 +1638,7 @@ def render_demo_chapter(
     fps: int = FPS,
     motion_preset: str = "full_motion",
     waveform_sampler: Optional[AudioWaveformSampler] = None,
+    svg_renderer: Optional[HeadlessSvgRenderer] = None,
 ) -> None:
     print(f"  Rendering {ch.ch_id} ({ch_tl['dur']:.2f}s / {ch_tl['frames']}f @ {fps}fps)...", flush=True)
     t0 = time.time()
@@ -1667,10 +1684,22 @@ def render_demo_chapter(
                 blur_cache.clear()
             blur_cache[ckey] = blurred
         bars = waveform_sampler.sample_bars(ch_global_start + g_fi / fps) if waveform_sampler is not None else None
-        return compose_studio_frame(
+        frame = compose_studio_frame(
             blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache,
             motion_preset=motion_preset, waveform_bars=bars,
         )
+        if svg_renderer is not None and motion_preset == "ae_svg" and mc.svg_overlays:
+            for ov in mc.svg_overlays:
+                if ov.start_u <= u <= ov.end_u:
+                    span = max(0.05, ov.end_u - ov.start_u)
+                    ov_u = (u - ov.start_u) / span
+                    ov_key = id(ov)
+                    if getattr(svg_renderer, "_loaded_key", None) != ov_key:
+                        svg_renderer.load_html(build_svg_overlay_html(ov), transparent=True)
+                        setattr(svg_renderer, "_loaded_key", ov_key)
+                    bgra = svg_renderer.capture_bgra(ov_u, 1.0)
+                    composite_bgra_onto_bgr(frame, bgra)
+        return frame
 
     proc = _open_ffmpeg_writer(out_mp4, fps=fps)
     assert proc.stdin is not None
@@ -1866,27 +1895,61 @@ def run_pipeline(
     waveform_sampler = AudioWaveformSampler(Path(timeline["vo_master"])) if (config.show_waveform and config.motion_preset != "off") else None
     pill_cache: Dict = {}
 
-    # Always export clean 1080p branded thumbnail (no captions)
-    thumb_frame = render_intro_or_outro_frame(
-        "intro", 2.2, 4.0, cover_canvas, badge_pil, intro_layers,
-        particles=particles, motion_preset=config.motion_preset,
+    use_svg = (
+        (config.motion_preset == "ae_svg" or any(c.kind == "svg_pipeline" for c in chapters))
+        and is_svg_renderer_available()
     )
-    cv2.imwrite(str(thumb_png), thumb_frame)
+    svg_intro_html = (
+        build_svg_intro_or_outro_html(
+            "intro", profile_img, cover_img,
+            eyebrow=intro_spec.eyebrow, title=intro_spec.title,
+            subtitle=intro_spec.subtitle, meta=intro_spec.meta,
+        )
+        if use_svg else ""
+    )
+    svg_outro_html = (
+        build_svg_intro_or_outro_html(
+            "outro", profile_img, cover_img,
+            title=outro_spec.headline, subtitle=outro_spec.subline, cta=outro_spec.cta,
+        )
+        if use_svg else ""
+    )
+
+    svg_ctx: Optional[HeadlessSvgRenderer] = HeadlessSvgRenderer(OUT_W, OUT_H) if use_svg else None
+    if svg_ctx is not None:
+        svg_ctx.__enter__()
 
     src_cache = VideoSourceCache(raw_video)
     try:
+        # Always export clean 1080p branded thumbnail (no captions)
+        if use_svg and svg_ctx is not None:
+            thumb_frame = render_svg_single_frame(svg_intro_html, 2.2, 4.0, transparent=False, renderer=svg_ctx)
+        else:
+            thumb_frame = render_intro_or_outro_frame(
+                "intro", 2.2, 4.0, cover_canvas, badge_pil, intro_layers,
+                particles=particles, motion_preset=config.motion_preset,
+            )
+        cv2.imwrite(str(thumb_png), thumb_frame)
+
         if preview_only:
             if s_log:
-                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & motion-FX check...")
+                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & SVG motion-FX check...")
             qa_dir = config.working_dir / "qa_previews"
             qa_dir.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(qa_dir / "00_intro.png"), thumb_frame)
-            cv2.imwrite(
-                str(qa_dir / "99_outro.png"),
-                render_intro_or_outro_frame("outro", 2.5, 5.5, cover_canvas, badge_pil, outro_layers, particles=particles, motion_preset=config.motion_preset),
-            )
+            if use_svg and svg_ctx is not None:
+                outro_preview = render_svg_single_frame(svg_outro_html, 2.4, 5.5, transparent=False, renderer=svg_ctx)
+            else:
+                outro_preview = render_intro_or_outro_frame("outro", 2.5, 5.5, cover_canvas, badge_pil, outro_layers, particles=particles, motion_preset=config.motion_preset)
+            cv2.imwrite(str(qa_dir / "99_outro.png"), outro_preview)
             idx = 1
             for ch in chapters:
+                if ch.kind == "svg_pipeline" and ch.svg_pipeline is not None and svg_ctx is not None:
+                    p_html = build_svg_pipeline_html(ch.svg_pipeline, profile_img=profile_img)
+                    p_fr = render_svg_single_frame(p_html, 2.8, 4.5, transparent=False, renderer=svg_ctx)
+                    cv2.imwrite(str(qa_dir / f"{idx:02d}_{ch.ch_id}_svg_pipeline.png"), p_fr)
+                    idx += 1
+                    continue
                 for beat in ch.beats:
                     for mc in beat.clips:
                         src_t = 0.5 * (mc.src_start + mc.src_end)
@@ -1899,6 +1962,10 @@ def run_pipeline(
                             blurred, mc, 0.5, chrome_map, wm_bgr, wm_a, pill_cache,
                             motion_preset=config.motion_preset, waveform_bars=bars,
                         )
+                        if svg_ctx is not None and config.motion_preset == "ae_svg" and mc.svg_overlays:
+                            for ov in mc.svg_overlays:
+                                bgra = render_svg_single_frame(build_svg_overlay_html(ov), 0.65, 1.0, transparent=True, renderer=svg_ctx)
+                                composite_bgra_onto_bgr(frame, bgra)
                         if ch.lower_third_title:
                             l3_b, l3_a = build_lower_third_asset(ch.lower_third_title, ch.lower_third_sub or "")
                             overlay_lower_third(frame, l3_b, l3_a, 1.5, ch.l3_start, ch.l3_hold)
@@ -1906,7 +1973,7 @@ def run_pipeline(
                         idx += 1
             print(f"\nPreview QA complete ({idx + 1} PNGs -> {qa_dir}) in {time.time() - t0:.1f}s.", flush=True)
             if s_log:
-                s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs). Inspect blurs & motion FX in QA Gallery.", level="success")
+                s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs). Inspect blurs & SVG FX in QA Gallery.", level="success")
             return out_mp4
 
         bgm_wav = tmp_dir / "bgm.wav"
@@ -1934,17 +2001,28 @@ def run_pipeline(
                 ch_mp4s.append(ch_mp4)
                 continue
             if ch.kind == "intro":
-                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, intro_layers, fps=config.fps, particles=particles, motion_preset=config.motion_preset)
+                if use_svg and svg_ctx is not None:
+                    render_svg_chapter_mp4(svg_intro_html, ch_mp4, ch_tl["frames"], fps=config.fps, renderer=svg_ctx)
+                else:
+                    render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, intro_layers, fps=config.fps, particles=particles, motion_preset=config.motion_preset)
             elif ch.kind == "outro":
-                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, outro_layers, fps=config.fps, particles=particles, motion_preset=config.motion_preset)
+                if use_svg and svg_ctx is not None:
+                    render_svg_chapter_mp4(svg_outro_html, ch_mp4, ch_tl["frames"], fps=config.fps, renderer=svg_ctx)
+                else:
+                    render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, outro_layers, fps=config.fps, particles=particles, motion_preset=config.motion_preset)
+            elif ch.kind == "svg_pipeline" and ch.svg_pipeline is not None and svg_ctx is not None:
+                p_html = build_svg_pipeline_html(ch.svg_pipeline, profile_img=profile_img)
+                render_svg_chapter_mp4(p_html, ch_mp4, ch_tl["frames"], fps=config.fps, renderer=svg_ctx)
             else:
                 render_demo_chapter(
                     ch, ch_tl, ch_mp4, src_cache, chrome_map, wm_bgr, wm_a, pill_cache,
-                    fps=config.fps, motion_preset=config.motion_preset, waveform_sampler=waveform_sampler,
+                    fps=config.fps, motion_preset=config.motion_preset, waveform_sampler=waveform_sampler, svg_renderer=svg_ctx,
                 )
             ch_mp4s.append(ch_mp4)
     finally:
         src_cache.close()
+        if svg_ctx is not None:
+            svg_ctx.__exit__(None, None, None)
 
     if s_log:
         s_log.set_stage("render", 90, f"Assembling final {out_mp4.name} with FFmpeg xfade + burned-in captions...")
