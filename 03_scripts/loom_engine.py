@@ -44,6 +44,22 @@ try:
 except Exception:
     StudioLogger = None  # type: ignore[assignment]
 
+from motion_fx import (  # noqa: E402
+    AmbientParticleField,
+    AudioWaveformSampler,
+    CalloutBadgeSpec,
+    ClickRippleSpec,
+    FocusBoxSpec,
+    Tilt3DSpec,
+    apply_3d_perspective_tilt,
+    apply_sheen_sweep,
+    compute_subtle_tilt_angles,
+    render_audio_waveform,
+    render_callout_badge,
+    render_click_ripple,
+    render_focus_box,
+)
+
 # ==============================================================================
 # 1. BRAND CONSTANTS & CROSS-PLATFORM FONT LOADER
 # ==============================================================================
@@ -172,6 +188,10 @@ class MicroClip:
     window_type: str = "tab"
     zoom: ZoomSpec = field(default_factory=ZoomSpec)
     blurs: List[BlurBox] = field(default_factory=list)
+    focus_boxes: List[FocusBoxSpec] = field(default_factory=list)
+    click_ripples: List[ClickRippleSpec] = field(default_factory=list)
+    callouts: List[CalloutBadgeSpec] = field(default_factory=list)
+    tilt_3d: Optional[Tilt3DSpec] = None
     frame_filter: Optional[Callable[[np.ndarray, float], np.ndarray]] = None
     weight: float = 1.0
     badge_text: Optional[str] = None
@@ -225,6 +245,9 @@ class ProjectConfig:
     raw_video_name: Optional[str] = None
     voice: str = DEFAULT_VOICE
     voice_rate: str = DEFAULT_VOICE_RATE
+    fps: int = FPS
+    motion_preset: str = "full_motion"  # "full_motion" | "subtle_motion" | "off"
+    show_waveform: bool = False
     crop_presets: Dict[str, CropPreset] = field(default_factory=lambda: dict(DEFAULT_CROP_PRESETS))
     casing_map: Dict[str, str] = field(default_factory=dict)
     custom_token_normalizer: Optional[Callable[[List[Dict]], List[Dict]]] = None
@@ -320,6 +343,7 @@ def generate_voiceovers_and_timeline(
     vo_dir: Path,
     voice: str = DEFAULT_VOICE,
     voice_rate: str = DEFAULT_VOICE_RATE,
+    fps: int = FPS,
 ) -> Dict:
     vo_dir.mkdir(parents=True, exist_ok=True)
     print("\n[1/6] Generating edge-tts voiceovers & computing exact beat timeline...", flush=True)
@@ -406,8 +430,8 @@ def generate_voiceovers_and_timeline(
 
             local_t += bdur + (gap_between if bi < len(ch.beats) - 1 else 0.0)
 
-        ch_frames = int(round((local_t + tail_pad + ch.extra_beat_pad) * FPS))
-        ch_dur = ch_frames / FPS
+        ch_frames = int(round((local_t + tail_pad + ch.extra_beat_pad) * fps))
+        ch_dur = ch_frames / fps
         if ch_beats_out:
             prev_sum = sum(b["vis_dur"] for b in ch_beats_out[:-1])
             ch_beats_out[-1]["vis_dur"] = ch_dur - prev_sum
@@ -694,7 +718,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     ass_lines = [header]
     srt_blocks: List[str] = []
-    CYAN_TAG = r"{\c&H00FFF000&}"
+    CYAN_TAG = (
+        r"{\c&H00FFF000&\fscx108\fscy108\t(0,110,\fscx100\fscy100)}"
+        if config.motion_preset != "off"
+        else r"{\c&H00FFF000&}"
+    )
     WHITE_TAG = r"{\c&H00FCFAF8&}"
 
     for pi, ph in enumerate(phrases):
@@ -1355,6 +1383,8 @@ def compose_studio_frame(
     wm_bgr: np.ndarray,
     wm_a: np.ndarray,
     pill_cache: Dict,
+    motion_preset: str = "full_motion",
+    waveform_bars: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     chrome = chrome_map.get(clip.window_type, next(iter(chrome_map.values())))
     pr: CropPreset = chrome["preset"]
@@ -1364,16 +1394,50 @@ def compose_studio_frame(
 
     frame = chrome["bg_bgr"].copy()
     bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
-    frame[by : by + bh, bx : bx + bw] = zoomed
-    cs = chrome["cs"]
-    for cx_off, cy_off, c_bg, c_m in chrome["corner_bg"]:
-        z_c = zoomed[cy_off : cy_off + cs, cx_off : cx_off + cs].astype(np.float32)
-        frame[by + cy_off : by + cy_off + cs, bx + cx_off : bx + cx_off + cs] = np.clip(
-            c_bg * (1.0 - c_m) + z_c * c_m, 0, 255,
-        ).astype(np.uint8)
 
-    for sx_b, sy_b, sbgr, sa in chrome["border_strips"]:
-        alpha_blit(frame, sbgr, sa, sx_b, sy_b, 1.0)
+    # Optional subtle Screen Studio 3D perspective tilt when motion_preset == "full_motion"
+    use_tilt = False
+    yaw_deg, pitch_deg = 0.0, 0.0
+    if motion_preset == "full_motion":
+        t_spec = clip.tilt_3d or Tilt3DSpec(max_yaw_deg=1.8, max_pitch_deg=0.7, mode="auto_follow")
+        yaw_deg, pitch_deg = compute_subtle_tilt_angles(u, z, clip.zoom.fx, clip.zoom.fy, t_spec)
+        use_tilt = (abs(yaw_deg) >= 0.08 or abs(pitch_deg) >= 0.08)
+
+    if use_tilt:
+        vp_card = zoomed.copy()
+        cs = chrome["cs"]
+        for cx_off, cy_off, c_bg, c_m in chrome["corner_bg"]:
+            z_c = vp_card[cy_off : cy_off + cs, cx_off : cx_off + cs].astype(np.float32)
+            vp_card[cy_off : cy_off + cs, cx_off : cx_off + cs] = np.clip(c_bg * (1.0 - c_m) + z_c * c_m, 0, 255).astype(np.uint8)
+        # Keep crisp neon-cyan hairline bezel on tilted 3D viewport
+        cv2.rectangle(vp_card, (1, 1), (bw - 2, bh - 2), (160, 145, 25), 2, cv2.LINE_AA)
+        warped, w_mask = apply_3d_perspective_tilt(vp_card, yaw_deg, pitch_deg, bg_bgr=NAVY_CANVAS[::-1])
+        roi = frame[by : by + bh, bx : bx + bw].astype(np.float32)
+        frame[by : by + bh, bx : bx + bw] = np.clip(roi * (1.0 - w_mask) + warped.astype(np.float32) * w_mask, 0, 255).astype(np.uint8)
+    else:
+        frame[by : by + bh, bx : bx + bw] = zoomed
+        cs = chrome["cs"]
+        for cx_off, cy_off, c_bg, c_m in chrome["corner_bg"]:
+            z_c = zoomed[cy_off : cy_off + cs, cx_off : cx_off + cs].astype(np.float32)
+            frame[by + cy_off : by + cy_off + cs, bx + cx_off : bx + cx_off + cs] = np.clip(
+                c_bg * (1.0 - c_m) + z_c * c_m, 0, 255,
+            ).astype(np.uint8)
+        for sx_b, sy_b, sbgr, sa in chrome["border_strips"]:
+            alpha_blit(frame, sbgr, sa, sx_b, sy_b, 1.0)
+
+    # Motion-tracked Focus Boxes, Click Ripples & Spring Callout Badges (zero API keys!)
+    if motion_preset != "off" and (clip.focus_boxes or clip.click_ripples or clip.callouts):
+        proj_kwargs = {
+            "crop_x": pr.src_x, "crop_y": pr.src_y, "crop_w": pr.src_w, "crop_h": pr.src_h,
+            "zoom": z, "fx": clip.zoom.fx, "fy": clip.zoom.fy,
+            "box_x": bx, "box_y": by, "box_w": bw, "box_h": bh,
+        }
+        for fb in clip.focus_boxes:
+            render_focus_box(frame, fb, u, proj_kwargs, load_font)
+        for cr in clip.click_ripples:
+            render_click_ripple(frame, cr, u, proj_kwargs)
+        for cb in clip.callouts:
+            render_callout_badge(frame, cb, u, proj_kwargs, load_font)
 
     wm_h, wm_w = wm_bgr.shape[:2]
     wm_x, wm_y = bx + bw - wm_w - 8, by + 8
@@ -1389,6 +1453,9 @@ def compose_studio_frame(
             alpha_blit(frame, pbgr, pa, bx + 28 - ppad, by + 22 - ppad, 1.0)
         else:
             alpha_blit(frame, pbgr, pa, wm_x - (pw - ppad) - 8, by + 16 - ppad, 1.0)
+
+    if waveform_bars is not None:
+        render_audio_waveform(frame, waveform_bars)
     return frame
 
 
@@ -1409,12 +1476,12 @@ def overlay_lower_third(frame_bgr: np.ndarray, l3_bgr: np.ndarray, l3_a: np.ndar
     alpha_blit(frame_bgr, l3_bgr, l3_a, x, base_y, op)
 
 
-def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16) -> subprocess.Popen:
+def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16, fps: int = FPS) -> subprocess.Popen:
     return subprocess.Popen(
         [
             "ffmpeg", "-y", "-v", "error",
             "-f", "rawvideo", "-vcodec", "rawvideo",
-            "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS),
+            "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(fps),
             "-i", "-",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
             str(out_mp4),
@@ -1431,10 +1498,16 @@ def render_intro_or_outro_frame(
     badge_pil: Image.Image,
     text_layers: Dict[str, Tuple[int, int, np.ndarray, np.ndarray]],
     steady_badge: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    particles: Optional[AmbientParticleField] = None,
+    motion_preset: str = "full_motion",
 ) -> np.ndarray:
     u = max(0.0, min(1.0, t / max(0.01, dur)))
     z = (1.00 + 0.05 * u) if kind == "intro" else (1.05 - 0.05 * u)
     frame = subpixel_zoom_crop(cover_canvas, OUT_W, OUT_H, z, 0.5, 0.48)
+
+    if particles is not None and motion_preset != "off":
+        p_intensity = 1.0 if motion_preset == "full_motion" else 0.55
+        particles.render_onto(frame, t, intensity=p_intensity)
 
     b_prog = ease_out_cubic(min(1.0, t / 0.55))
     badge_cy = 266 if kind == "intro" else 276
@@ -1459,6 +1532,13 @@ def render_intro_or_outro_frame(
         p = ease_out_cubic(min(1.0, (t - t_start) / t_dur))
         lx, ly, l_bgr, l_a = text_layers[key]
         alpha_blit(frame, l_bgr, l_a, lx, ly + int(round(18 * (1.0 - p))), p)
+
+    # Diagonal cyan light-sheen sweep across logo badge and CTA pill
+    if motion_preset != "off":
+        if 0.65 <= t <= 1.65:
+            apply_sheen_sweep(frame, OUT_W // 2, badge_cy, 220, 220, (t - 0.65) / 1.00, strength=0.28)
+        if kind == "outro" and 1.25 <= t <= 2.35:
+            apply_sheen_sweep(frame, OUT_W // 2, 671, 760, 76, (t - 1.25) / 1.10, strength=0.24)
 
     if kind == "intro" and t < 0.35:
         a = ease_cosine(t / 0.35)
@@ -1510,14 +1590,20 @@ def render_intro_outro_chapter(
     cover_canvas: np.ndarray,
     badge_pil: Image.Image,
     layers: Dict,
+    fps: int = FPS,
+    particles: Optional[AmbientParticleField] = None,
+    motion_preset: str = "full_motion",
 ) -> None:
-    print(f"  Rendering {ch.ch_id} ({ch.kind}, {ch_tl['dur']:.2f}s / {ch_tl['frames']}f)...", flush=True)
+    print(f"  Rendering {ch.ch_id} ({ch.kind}, {ch_tl['dur']:.2f}s / {ch_tl['frames']}f @ {fps}fps)...", flush=True)
     steady_badge = _rgba_to_bgr_alpha(badge_pil)
-    proc = _open_ffmpeg_writer(out_mp4)
+    proc = _open_ffmpeg_writer(out_mp4, fps=fps)
     assert proc.stdin is not None
     dur = ch_tl["dur"]
     for fi in range(ch_tl["frames"]):
-        frame = render_intro_or_outro_frame(ch.kind, fi / FPS, dur, cover_canvas, badge_pil, layers, steady_badge)
+        frame = render_intro_or_outro_frame(
+            ch.kind, fi / fps, dur, cover_canvas, badge_pil, layers, steady_badge,
+            particles=particles, motion_preset=motion_preset,
+        )
         proc.stdin.write(frame.tobytes())
     proc.stdin.close()
     if proc.wait() != 0:
@@ -1533,12 +1619,15 @@ def render_demo_chapter(
     wm_bgr: np.ndarray,
     wm_a: np.ndarray,
     pill_cache: Dict,
+    fps: int = FPS,
+    motion_preset: str = "full_motion",
+    waveform_sampler: Optional[AudioWaveformSampler] = None,
 ) -> None:
-    print(f"  Rendering {ch.ch_id} ({ch_tl['dur']:.2f}s / {ch_tl['frames']}f)...", flush=True)
+    print(f"  Rendering {ch.ch_id} ({ch_tl['dur']:.2f}s / {ch_tl['frames']}f @ {fps}fps)...", flush=True)
     t0 = time.time()
     has_l3 = bool(ch.lower_third_title)
     l3_bgr, l3_a = build_lower_third_asset(ch.lower_third_title or "", ch.lower_third_sub or "") if has_l3 else (None, None)
-    dissolve_frames = int(round(ch.micro_dissolve_dur * FPS))
+    dissolve_frames = int(round(ch.micro_dissolve_dur * fps))
 
     flat_clips: List[Tuple[MicroClip, float]] = []
     for beat, b_tl in zip(ch.beats, ch_tl["beats"]):
@@ -1551,14 +1640,15 @@ def render_demo_chapter(
     cum, prev_f = 0.0, 0
     for i, (_, d) in enumerate(flat_clips):
         cum += d
-        cur_f = total_frames if i == len(flat_clips) - 1 else int(round(cum * FPS))
+        cur_f = total_frames if i == len(flat_clips) - 1 else int(round(cum * fps))
         seg_frames.append(max(dissolve_frames + 2, cur_f - prev_f))
         prev_f = cur_f
     seg_frames[-1] += total_frames - sum(seg_frames)
 
     blur_cache: Dict[Tuple, np.ndarray] = {}
+    ch_global_start = float(ch_tl["global_start"])
 
-    def render_clip_frame(mc: MicroClip, local_fi: int, clip_n_frames: int) -> np.ndarray:
+    def render_clip_frame(mc: MicroClip, local_fi: int, clip_n_frames: int, g_fi: int) -> np.ndarray:
         u = local_fi / max(1, clip_n_frames - 1)
         src_t = mc.src_start + u * (mc.src_end - mc.src_start)
         src_idx = max(0, min(src_cache.total_frames - 1, int(round(src_t * src_cache.src_fps))))
@@ -1576,9 +1666,13 @@ def render_demo_chapter(
             if len(blur_cache) > 8:
                 blur_cache.clear()
             blur_cache[ckey] = blurred
-        return compose_studio_frame(blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache)
+        bars = waveform_sampler.sample_bars(ch_global_start + g_fi / fps) if waveform_sampler is not None else None
+        return compose_studio_frame(
+            blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache,
+            motion_preset=motion_preset, waveform_bars=bars,
+        )
 
-    proc = _open_ffmpeg_writer(out_mp4)
+    proc = _open_ffmpeg_writer(out_mp4, fps=fps)
     assert proc.stdin is not None
     global_fi = 0
     for si, (mc, _) in enumerate(flat_clips):
@@ -1588,23 +1682,23 @@ def render_demo_chapter(
         next_nf = seg_frames[si + 1] if has_next else 0
         tail_frames: List[Tuple[int, np.ndarray]] = []
         for lf in range(nf):
-            frame = render_clip_frame(mc, lf, nf)
+            frame = render_clip_frame(mc, lf, nf, global_fi)
             if has_next and lf >= nf - dissolve_frames:
                 tail_frames.append((global_fi, frame))
             else:
                 if has_l3 and l3_bgr is not None and l3_a is not None:
-                    overlay_lower_third(frame, l3_bgr, l3_a, global_fi / FPS, ch.l3_start, ch.l3_hold)
+                    overlay_lower_third(frame, l3_bgr, l3_a, global_fi / fps, ch.l3_start, ch.l3_hold)
                 proc.stdin.write(frame.tobytes())
             global_fi += 1
 
         if has_next and tail_frames:
             assert next_mc is not None
             for d_idx, (gfi, cur_frame) in enumerate(tail_frames):
-                next_frame = render_clip_frame(next_mc, d_idx, next_nf)
+                next_frame = render_clip_frame(next_mc, d_idx, next_nf, gfi)
                 alpha = (d_idx + 1) / (dissolve_frames + 1)
                 blended = cv2.addWeighted(cur_frame, 1.0 - alpha, next_frame, alpha, 0.0)
                 if has_l3 and l3_bgr is not None and l3_a is not None:
-                    overlay_lower_third(blended, l3_bgr, l3_a, gfi / FPS, ch.l3_start, ch.l3_hold)
+                    overlay_lower_third(blended, l3_bgr, l3_a, gfi / fps, ch.l3_start, ch.l3_hold)
                 proc.stdin.write(blended.tobytes())
 
     proc.stdin.close()
@@ -1624,6 +1718,7 @@ def assemble_final_video(
     audio_wav: Path,
     ass_path: Path,
     out_mp4: Path,
+    fps: int = FPS,
 ) -> None:
     print(f"\n[6/6] Assembling final video with FFmpeg xfade + burned-in .ass captions -> {out_mp4.name}", flush=True)
     inputs: List[str] = []
@@ -1653,7 +1748,7 @@ def assemble_final_video(
             *inputs,
             "-filter_complex", ";".join(filters),
             "-map", "[vout]", "-map", f"{audio_idx}:a",
-            "-r", str(FPS),
+            "-r", str(fps),
             "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
             "-movflags", "+faststart", "-shortest",
@@ -1755,9 +1850,9 @@ def run_pipeline(
     out_mp4 = config.output_dir / f"{config.output_stem}.mp4"
     thumb_png = config.output_dir / "thumbnail.png"
 
-    timeline = generate_voiceovers_and_timeline(chapters, vo_dir, voice=config.voice, voice_rate=config.voice_rate)
+    timeline = generate_voiceovers_and_timeline(chapters, vo_dir, voice=config.voice, voice_rate=config.voice_rate, fps=config.fps)
     if s_log:
-        s_log.set_stage("storyboard", 44, f"Aligning captions via faster-whisper ({timeline['total_dur']:.2f}s timeline)...")
+        s_log.set_stage("storyboard", 44, f"Aligning captions via faster-whisper ({timeline['total_dur']:.2f}s @ {config.fps}fps, motion={config.motion_preset})...")
     generate_ass_and_srt_captions(timeline, vo_dir, ass_path, srt_path, config)
 
     print("[Assets] Preparing #050B14 studio backdrop, rounded neon-cyan frames & brand graphics...", flush=True)
@@ -1767,21 +1862,29 @@ def run_pipeline(
     badge_pil = build_profile_hero_badge(profile_img, size=200)
     intro_layers = build_intro_text_layers(intro_spec)
     outro_layers = build_outro_text_layers(outro_spec)
+    particles = AmbientParticleField(OUT_W, OUT_H, count=30) if config.motion_preset != "off" else None
+    waveform_sampler = AudioWaveformSampler(Path(timeline["vo_master"])) if (config.show_waveform and config.motion_preset != "off") else None
     pill_cache: Dict = {}
 
     # Always export clean 1080p branded thumbnail (no captions)
-    thumb_frame = render_intro_or_outro_frame("intro", 2.2, 4.0, cover_canvas, badge_pil, intro_layers)
+    thumb_frame = render_intro_or_outro_frame(
+        "intro", 2.2, 4.0, cover_canvas, badge_pil, intro_layers,
+        particles=particles, motion_preset=config.motion_preset,
+    )
     cv2.imwrite(str(thumb_png), thumb_frame)
 
     src_cache = VideoSourceCache(raw_video)
     try:
         if preview_only:
             if s_log:
-                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & framing check...")
+                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & motion-FX check...")
             qa_dir = config.working_dir / "qa_previews"
             qa_dir.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(qa_dir / "00_intro.png"), thumb_frame)
-            cv2.imwrite(str(qa_dir / "99_outro.png"), render_intro_or_outro_frame("outro", 2.5, 5.5, cover_canvas, badge_pil, outro_layers))
+            cv2.imwrite(
+                str(qa_dir / "99_outro.png"),
+                render_intro_or_outro_frame("outro", 2.5, 5.5, cover_canvas, badge_pil, outro_layers, particles=particles, motion_preset=config.motion_preset),
+            )
             idx = 1
             for ch in chapters:
                 for beat in ch.beats:
@@ -1791,7 +1894,11 @@ def run_pipeline(
                         if mc.frame_filter is not None:
                             raw = mc.frame_filter(raw, src_t)
                         blurred = apply_privacy_blurs(raw, mc.blurs, src_t)
-                        frame = compose_studio_frame(blurred, mc, 0.5, chrome_map, wm_bgr, wm_a, pill_cache)
+                        bars = waveform_sampler.sample_bars(5.0) if waveform_sampler is not None else None
+                        frame = compose_studio_frame(
+                            blurred, mc, 0.5, chrome_map, wm_bgr, wm_a, pill_cache,
+                            motion_preset=config.motion_preset, waveform_bars=bars,
+                        )
                         if ch.lower_third_title:
                             l3_b, l3_a = build_lower_third_asset(ch.lower_third_title, ch.lower_third_sub or "")
                             overlay_lower_third(frame, l3_b, l3_a, 1.5, ch.l3_start, ch.l3_hold)
@@ -1799,7 +1906,7 @@ def run_pipeline(
                         idx += 1
             print(f"\nPreview QA complete ({idx + 1} PNGs -> {qa_dir}) in {time.time() - t0:.1f}s.", flush=True)
             if s_log:
-                s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs). Inspect blurs in QA Gallery before full render.", level="success")
+                s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs). Inspect blurs & motion FX in QA Gallery.", level="success")
             return out_mp4
 
         bgm_wav = tmp_dir / "bgm.wav"
@@ -1815,30 +1922,33 @@ def run_pipeline(
         if not (final_audio.exists() and final_audio.stat().st_size > 1_000_000):
             master_audio(Path(timeline["vo_master"]), bgm_wav, sfx_wav, final_audio, timeline["total_dur"])
 
-        print(f"\n[5/6] Rendering {len(chapters)} studio-framed chapters (1920x1080 @ 30fps)...", flush=True)
+        print(f"\n[5/6] Rendering {len(chapters)} studio-framed chapters (1920x1080 @ {config.fps}fps, motion={config.motion_preset})...", flush=True)
         ch_mp4s: List[Path] = []
         n_ch = max(1, len(chapters))
         for ci, (ch, ch_tl) in enumerate(zip(chapters, timeline["chapters"])):
             pct = 66 + int(22 * ci / n_ch)
             if s_log:
-                s_log.set_stage("render", pct, f"Rendering chapter {ci + 1}/{n_ch}: {ch.ch_id} ({ch_tl['dur']:.2f}s)...")
+                s_log.set_stage("render", pct, f"Rendering chapter {ci + 1}/{n_ch}: {ch.ch_id} ({ch_tl['dur']:.2f}s @ {config.fps}fps)...")
             ch_mp4 = ch_dir / f"{ch.ch_id}.mp4"
             if ch_mp4.exists() and ch_mp4.stat().st_size > 200_000:
                 ch_mp4s.append(ch_mp4)
                 continue
             if ch.kind == "intro":
-                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, intro_layers)
+                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, intro_layers, fps=config.fps, particles=particles, motion_preset=config.motion_preset)
             elif ch.kind == "outro":
-                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, outro_layers)
+                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, outro_layers, fps=config.fps, particles=particles, motion_preset=config.motion_preset)
             else:
-                render_demo_chapter(ch, ch_tl, ch_mp4, src_cache, chrome_map, wm_bgr, wm_a, pill_cache)
+                render_demo_chapter(
+                    ch, ch_tl, ch_mp4, src_cache, chrome_map, wm_bgr, wm_a, pill_cache,
+                    fps=config.fps, motion_preset=config.motion_preset, waveform_sampler=waveform_sampler,
+                )
             ch_mp4s.append(ch_mp4)
     finally:
         src_cache.close()
 
     if s_log:
         s_log.set_stage("render", 90, f"Assembling final {out_mp4.name} with FFmpeg xfade + burned-in captions...")
-    assemble_final_video(chapters, timeline, ch_mp4s, final_audio, ass_path, out_mp4)
+    assemble_final_video(chapters, timeline, ch_mp4s, final_audio, ass_path, out_mp4, fps=config.fps)
 
     if s_log:
         s_log.set_stage("audit", 96, "Running automated ffprobe, -14 LUFS audit & every-2s contact sheets...")

@@ -679,10 +679,34 @@ HTML_PAGE = r"""<!DOCTYPE html>
               <label class="opt"><input type="radio" name="branding_mode" value="subtle_branding" /><div><div class="opt-title">Subtle Branding Only</div><div class="opt-sub">Corner Profile badge + branded captions &amp; chrome crop only.</div></div></label>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-head"><div class="card-title"><span class="step-badge green">Q7</span> Local Motion Graphics &amp; Frame Rate (Zero API Keys)</div></div>
+            <div class="options">
+              <label class="opt selected"><input type="radio" name="motion_preset" value="full_motion" checked /><div><div class="opt-title">Full SaaS Motion Graphics <span class="rec">Recommended</span></div><div class="opt-sub">Intro/outro particles &amp; cyan light sheen, subtle 3D tilt, spotlight focus boxes, click ripples, spring callout badges &amp; bouncy karaoke captions.</div></div></label>
+              <label class="opt"><input type="radio" name="motion_preset" value="subtle_motion" /><div><div class="opt-title">Clean &amp; Subtle Motion</div><div class="opt-sub">Smooth cosine zooms, intro sheen &amp; spring-pop captions only (no 3D tilt or callout overlays).</div></div></label>
+              <label class="opt"><input type="radio" name="motion_preset" value="off" /><div><div class="opt-title">Classic Flat Style</div><div class="opt-sub">Standard studio framing &amp; clean fades without motion FX.</div></div></label>
+            </div>
+            <div class="grid-2" style="margin-top:12px;">
+              <div>
+                <label class="field-lbl" for="targetFpsSelect">Render Frame Rate</label>
+                <select id="targetFpsSelect" name="target_fps">
+                  <option value="30" selected>30 fps (Recommended — Fast Local Render)</option>
+                  <option value="60">60 fps (Ultra-Smooth Motion Graphics)</option>
+                </select>
+              </div>
+              <div style="display:flex; align-items:flex-end;">
+                <label style="display:flex; align-items:center; gap:9px; cursor:pointer; padding:10px 12px; border-radius:9px; border:1px solid rgba(148,163,184,0.28); background:rgba(5,11,20,0.85); width:100%; font-size:13px; color:var(--sub);">
+                  <input type="checkbox" id="showWaveformChk" name="show_waveform" style="accent-color:var(--cyan); width:16px; height:16px;" />
+                  <span>Show live voice waveform pill (great for Voice AI demos)</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="card">
-          <div class="card-head"><div class="card-title"><span class="step-badge">Q7</span> Custom Title, CTA &amp; Privacy Notes (Optional)</div></div>
+          <div class="card-head"><div class="card-title"><span class="step-badge">Q8</span> Custom Title, CTA &amp; Privacy Notes (Optional)</div></div>
           <div class="options cols-2">
             <label class="opt selected"><input type="radio" name="title_mode" value="auto" checked /><div><div class="opt-title">Auto-Generate from Video Content <span class="rec">Recommended</span></div><div class="opt-sub">Craft an on-brand title, subtitle &amp; CTA automatically from the recording.</div></div></label>
             <label class="opt"><input type="radio" name="title_mode" value="custom" /><div><div class="opt-title">Use Custom Title / CTA</div><div class="opt-sub">Specify exact intro headline and outro CTA text.</div></div></label>
@@ -914,12 +938,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
       if (autoYes) {
         const defaults = {
           video_goal: "client_demo", audio_mode: "auto_detect",
-          captions_mode: "full_captions_and_callouts", pacing_mode: "smart_trim", branding_mode: "full_branding",
+          captions_mode: "full_captions_and_callouts", pacing_mode: "smart_trim",
+          branding_mode: "full_branding", motion_preset: "full_motion",
         };
         Object.entries(defaults).forEach(([k, v]) => {
           const r = document.querySelector(`input[name="${k}"][value="${v}"]`);
           if (r) r.checked = true;
         });
+        document.getElementById("targetFpsSelect").value = "30";
         document.querySelectorAll("#manualSection .opt").forEach((lbl) => {
           const inp = lbl.querySelector("input[type=radio]");
           if (inp) lbl.classList.toggle("selected", inp.checked);
@@ -1043,6 +1069,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
         captions_mode: fd.get("captions_mode"),
         pacing_mode: fd.get("pacing_mode"),
         branding_mode: fd.get("branding_mode"),
+        motion_preset: fd.get("motion_preset") || "full_motion",
+        target_fps: parseInt(fd.get("target_fps") || "30", 10),
+        show_waveform: document.getElementById("showWaveformChk").checked,
         title_mode: fd.get("title_mode"),
         custom_title: (fd.get("custom_title") || "").toString().trim(),
         custom_cta: (fd.get("custom_cta") || "").toString().trim(),
@@ -1650,6 +1679,9 @@ def run_studio_server(
                     "captions_mode": payload.get("captions_mode", "full_captions_and_callouts"),
                     "pacing_mode": payload.get("pacing_mode", "smart_trim"),
                     "branding_mode": payload.get("branding_mode", "full_branding"),
+                    "motion_preset": payload.get("motion_preset", "full_motion"),
+                    "target_fps": int(payload.get("target_fps", 30)),
+                    "show_waveform": bool(payload.get("show_waveform", False)),
                     "title_mode": payload.get("title_mode", "auto"),
                     "custom_title": str(payload.get("custom_title", "")).strip(),
                     "custom_cta": str(payload.get("custom_cta", "")).strip(),
@@ -1666,7 +1698,7 @@ def run_studio_server(
                     status_text=f"Intake #{state['submission_id']} submitted ({chosen}) — waking Antigravity...",
                 )
                 lg.log(
-                    f"Intake #{state['submission_id']} submitted: video={chosen} | autopilot={saved['autopilot']} | goal={saved['video_goal']} | audio={saved['audio_mode']} | pacing={saved['pacing_mode']}",
+                    f"Intake #{state['submission_id']} submitted: video={chosen} | autopilot={saved['autopilot']} | goal={saved['video_goal']} | motion={saved['motion_preset']} @ {saved['target_fps']}fps",
                     level="success",
                 )
 
