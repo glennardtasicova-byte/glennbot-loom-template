@@ -48,6 +48,7 @@ class SvgPipelineNode:
     title: str
     subtitle: str
     icon: str = "bolt"  # "webhook" | "check" | "code" | "mail" | "sheet" | "ai" | "chat" | "bolt"
+    sprite_path: Optional[Path] = None  # Optional 3D Gemini transparent PNG sprite (replaces 2D vector icon!)
 
 
 @dataclass
@@ -69,7 +70,7 @@ class SvgStingerSpec:
     """
     Full-bleed 1920x1080 After Effects-style kinetic chapter/channel bumper (~1.6s–2.4s).
     Features giant kinetic watermark index (`01`, `02`, `03`), animated vector icon medallion
-    with orbital HUD rings, neon laser line sweep, and masked kinetic typography reveal.
+    (or floating 3D Gemini sprite PNG!) with orbital HUD rings, neon laser line sweep, and masked kinetic typography reveal.
     """
     index_label: str               # e.g. "01", "02", "03"
     eyebrow: str                   # e.g. "LIVE CHANNEL 01 OF 03"
@@ -78,6 +79,7 @@ class SvgStingerSpec:
     icon: str = "chat"             # "messenger" | "instagram" | "whatsapp" | "ai" | "webhook" | "sheet" | "bolt" | "chat"
     accent: str = "#00F0FF"        # Primary neon glow color
     accent2: str = "#10B981"       # Secondary gradient accent
+    sprite_path: Optional[Path] = None  # Optional 3D Gemini transparent PNG sprite
 
 
 @dataclass
@@ -91,6 +93,7 @@ class SvgImpactCard:
     decimals: int = 0
     icon: str = "bolt"
     accent: str = "#00F0FF"
+    sprite_path: Optional[Path] = None  # Optional 3D Gemini transparent PNG sprite
 
 
 @dataclass
@@ -625,7 +628,12 @@ def build_svg_pipeline_html(spec: SvgPipelineSpec, profile_img: Optional[Path] =
     """After Effects-style animated SVG workflow architecture explainer (3 to 5 nodes)."""
     prof_uri = _file_to_data_uri(profile_img)
     nodes_data = [
-        {"title": nd.title, "subtitle": nd.subtitle, "icon_svg": _SVG_ICON_PATHS.get(nd.icon, _SVG_ICON_PATHS["bolt"])}
+        {
+            "title": nd.title,
+            "subtitle": nd.subtitle,
+            "icon_svg": _SVG_ICON_PATHS.get(nd.icon, _SVG_ICON_PATHS["bolt"]),
+            "sprite_uri": _file_to_data_uri(nd.sprite_path),
+        }
         for nd in spec.nodes[:5]
     ]
     cfg_json = json.dumps({
@@ -766,19 +774,23 @@ def build_svg_pipeline_html(spec: SvgPipelineSpec, profile_img: Optional[Path] =
     const x = cx - cardW / 2;
     const y = cy - cardH / 2;
 
+    const iconInner = nd.sprite_uri
+      ? `<image class="spriteImg" href="${{nd.sprite_uri}}" x="${{-cardW/2 + 20}}" y="${{-cardH/2 + 16}}" width="72" height="72" preserveAspectRatio="xMidYMid meet" />`
+      : `<rect x="${{-cardW/2 + 24}}" y="${{-cardH/2 + 22}}" width="60" height="60" rx="16"
+              fill="rgba(0,240,255,0.12)" stroke="#00F0FF" stroke-opacity="0.6" stroke-width="1.8" class="iconBg" />
+         <g transform="translate(${{-cardW/2 + 40}}, ${{-cardH/2 + 38}}) scale(1.18)" fill="none" stroke="#00F0FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="iconPath">
+           ${{nd.icon_svg}}
+         </g>`;
+
     const g = document.createElementNS(ns, "g");
     g.setAttribute("transform", `translate(${{cx}}, ${{cy}})`);
     g.innerHTML = `
       <g class="cardInner">
         <rect x="${{-cardW/2}}" y="${{-cardH/2}}" width="${{cardW}}" height="${{cardH}}" rx="22"
               fill="#0B1324" fill-opacity="0.94" stroke="#00F0FF" stroke-opacity="0.45" stroke-width="2" class="cardBox" />
-        <rect x="${{-cardW/2 + 24}}" y="${{-cardH/2 + 22}}" width="60" height="60" rx="16"
-              fill="rgba(0,240,255,0.12)" stroke="#00F0FF" stroke-opacity="0.6" stroke-width="1.8" class="iconBg" />
-        <g transform="translate(${{-cardW/2 + 40}}, ${{-cardH/2 + 38}}) scale(1.18)" fill="none" stroke="#00F0FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="iconPath">
-          ${{nd.icon_svg}}
-        </g>
-        <text x="${{-cardW/2 + 24}}" y="18" fill="#F8FAFC" font-size="24" font-weight="800">${{nd.title}}</text>
-        <text x="${{-cardW/2 + 24}}" y="48" fill="#94A3B8" font-size="16.5" font-weight="600">${{nd.subtitle}}</text>
+        ${{iconInner}}
+        <text x="${{-cardW/2 + 24}}" y="22" fill="#F8FAFC" font-size="24" font-weight="800">${{nd.title}}</text>
+        <text x="${{-cardW/2 + 24}}" y="52" fill="#94A3B8" font-size="16.5" font-weight="600">${{nd.subtitle}}</text>
         <text x="${{cardW/2 - 26}}" y="${{-cardH/2 + 42}}" text-anchor="end" fill="#64748B" font-size="14" font-weight="800">0${{i+1}}</text>
         <!-- Node emerald verified checkmark pill -->
         <g class="nodeDone" opacity="0">
@@ -789,7 +801,7 @@ def build_svg_pipeline_html(spec: SvgPipelineSpec, profile_img: Optional[Path] =
       </g>
     `;
     nodeG.appendChild(g);
-    nodeEls.push({{ g, cx, cy, x, y, inner: g.querySelector(".cardInner"), box: g.querySelector(".cardBox"), doneG: g.querySelector(".nodeDone"), chk: g.querySelector(".chkPath") }});
+    nodeEls.push({{ g, cx, cy, x, y, inner: g.querySelector(".cardInner"), box: g.querySelector(".cardBox"), doneG: g.querySelector(".nodeDone"), chk: g.querySelector(".chkPath"), sprite: g.querySelector(".spriteImg") }});
   }});
 
   for (let i = 0; i < N - 1; i++) {{
@@ -858,6 +870,10 @@ def build_svg_pipeline_html(spec: SvgPipelineSpec, profile_img: Optional[Path] =
         nd.box.setAttribute("stroke-opacity", "0.45");
         nd.doneG.setAttribute("opacity", "0");
       }}
+      if (nd.sprite) {{
+        const bob = Math.sin(t * 3.0 + i * 1.1) * 4.5;
+        nd.sprite.setAttribute("transform", `translate(0, ${{bob.toFixed(2)}})`);
+      }}
     }});
 
     edgeEls.forEach((ed, i) => {{
@@ -897,11 +913,17 @@ def build_svg_pipeline_html(spec: SvgPipelineSpec, profile_img: Optional[Path] =
 def build_svg_stinger_html(spec: SvgStingerSpec, profile_img: Optional[Path] = None) -> str:
     """
     After Effects-style kinetic chapter/channel bumper (~1.6s–2.4s).
-    Features giant kinetic watermark number, neon speed-lines, orbital icon medallion,
-    masked kinetic title reveal, and laser underline sweep.
+    Features giant kinetic watermark number, neon speed-lines, orbital icon medallion
+    (using either crisp 3D Gemini sprite PNG or built-in vector icon), masked kinetic title reveal, and laser underline sweep.
     """
     prof_uri = _file_to_data_uri(profile_img)
+    sprite_uri = _file_to_data_uri(spec.sprite_path)
     icon_svg = _SVG_ICON_PATHS.get(spec.icon, _SVG_ICON_PATHS["chat"])
+    medallion_center_html = (
+        f'<img id="sprite3d" src="{sprite_uri}" style="position:absolute; width:146px; height:146px; object-fit:contain; filter:drop-shadow(0 0 22px {spec.accent}AA) drop-shadow(0 12px 24px rgba(0,0,0,0.7)); z-index:3;" />'
+        if sprite_uri else ""
+    )
+    svg_glyph_style = ' style="display:none;"' if sprite_uri else ""
     cfg_json = json.dumps({
         "index_label": spec.index_label,
         "eyebrow": spec.eyebrow,
@@ -909,6 +931,7 @@ def build_svg_stinger_html(spec: SvgStingerSpec, profile_img: Optional[Path] = N
         "subtitle": spec.subtitle,
         "accent": spec.accent,
         "accent2": spec.accent2,
+        "has_sprite": bool(sprite_uri),
     })
 
     return f"""<!DOCTYPE html>
@@ -1033,10 +1056,11 @@ def build_svg_stinger_html(spec: SvgStingerSpec, profile_img: Optional[Path] = N
         <g id="orbitInner" transform="translate(112, 112)" filter="url(#iglow)">
           <circle r="86" fill="rgba(11,19,36,0.92)" stroke="{spec.accent}" stroke-width="3" stroke-dasharray="130 34" />
         </g>
-        <g id="iconGlyph" transform="translate(64, 64) scale(4.0)" fill="none" stroke="#F8FAFC" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" filter="url(#iglow)">
+        <g id="iconGlyph"{svg_glyph_style} transform="translate(64, 64) scale(4.0)" fill="none" stroke="#F8FAFC" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" filter="url(#iglow)">
           {icon_svg}
         </g>
       </svg>
+      {medallion_center_html}
     </div>
     <div id="textCol">
       <div id="eyebrow"><span id="eyDot"></span><span id="eyText"></span></div>
@@ -1087,6 +1111,12 @@ def build_svg_stinger_html(spec: SvgStingerSpec, profile_img: Optional[Path] = N
     const pU = clamp((t - 0.14) / 0.85);
     document.getElementById("ping").setAttribute("r", (82 + 46 * easeOutExpo(pU)).toFixed(1));
     document.getElementById("ping").setAttribute("opacity", ((1 - pU) * 0.85).toFixed(3));
+    const sp3d = document.getElementById("sprite3d");
+    if (sp3d) {{
+      const bobY = Math.sin(t * 3.4) * 6.5;
+      const rock = Math.sin(t * 2.2) * 3.2;
+      sp3d.style.transform = `translateY(${{bobY.toFixed(2)}}px) rotate(${{rock.toFixed(2)}}deg)`;
+    }}
 
     // Kinetic text reveals
     const eyP = easeOutExpo(clamp((t - 0.08) / 0.34));
@@ -1143,6 +1173,7 @@ def build_svg_impact_grid_html(spec: SvgImpactGridSpec, profile_img: Optional[Pa
             "subtitle": c.subtitle,
             "accent": c.accent,
             "icon_svg": _SVG_ICON_PATHS.get(c.icon, _SVG_ICON_PATHS["bolt"]),
+            "sprite_uri": _file_to_data_uri(c.sprite_path),
         }
         for c in spec.cards[:4]
     ]
@@ -1250,15 +1281,16 @@ def build_svg_impact_grid_html(spec: SvgImpactGridSpec, profile_img: Optional[Pa
     const el = document.createElement("div");
     el.className = "kpiCard";
     el.style.borderColor = c.accent + "70";
+    const centerGraphic = c.sprite_uri
+      ? `<image class="cardSprite" href="${{c.sprite_uri}}" x="14" y="14" width="50" height="50" preserveAspectRatio="xMidYMid meet" />`
+      : `<g transform="translate(23, 23) scale(1.33)" fill="none" stroke="${{c.accent}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${{c.icon_svg}}</g>`;
     el.innerHTML = `
       <div class="cardTop">
         <svg width="78" height="78" viewBox="0 0 78 78">
           <circle cx="39" cy="39" r="34" fill="${{c.accent}}18" stroke="rgba(255,255,255,0.12)" stroke-width="3" />
           <circle class="ringProg" cx="39" cy="39" r="34" fill="none" stroke="${{c.accent}}" stroke-width="3.6"
                   stroke-linecap="round" transform="rotate(-90 39 39)" stroke-dasharray="214" stroke-dashoffset="214" />
-          <g transform="translate(23, 23) scale(1.33)" fill="none" stroke="${{c.accent}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            ${{c.icon_svg}}
-          </g>
+          ${{centerGraphic}}
         </svg>
         <svg width="36" height="36" viewBox="0 0 36 36" class="chkWrap" opacity="0">
           <circle cx="18" cy="18" r="15" fill="rgba(16,185,129,0.20)" stroke="#10B981" stroke-width="2" />
@@ -1276,6 +1308,7 @@ def build_svg_impact_grid_html(spec: SvgImpactGridSpec, profile_img: Optional[Pa
       val: el.querySelector(".kpiVal"),
       chkW: el.querySelector(".chkWrap"),
       chkP: el.querySelector(".chkPath"),
+      sprite: el.querySelector(".cardSprite"),
     }});
   }});
 
@@ -1300,6 +1333,10 @@ def build_svg_impact_grid_html(spec: SvgImpactGridSpec, profile_img: Optional[Pa
       const cp = easeOutExpo(clamp((t - (t0 + 0.72)) / 0.36));
       cd.chkW.setAttribute("opacity", cp.toFixed(3));
       cd.chkP.style.strokeDashoffset = (24 * (1 - cp)).toFixed(1);
+      if (cd.sprite) {{
+        const bob = Math.sin(t * 3.1 + i * 1.3) * 3.2;
+        cd.sprite.setAttribute("transform", `translate(0, ${{bob.toFixed(2)}})`);
+      }}
     }});
 
     const fp = easeOutCubic(clamp((t - 0.85) / 0.45));

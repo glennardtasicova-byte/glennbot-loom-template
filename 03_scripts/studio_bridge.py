@@ -87,6 +87,7 @@ class StudioLogger:
         progress: Optional[int] = None,
         status_text: Optional[str] = None,
         output: Optional[Dict[str, Any]] = None,
+        sprite_request: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         state = self.read_state()
         state["project_dir"] = str(self.project_dir)
@@ -101,9 +102,51 @@ class StudioLogger:
             state["status_text"] = status_text
         if output is not None:
             state["output"] = output
+        if sprite_request is not None:
+            state["sprite_request"] = sprite_request
         state["updated_at"] = _now_iso()
         _atomic_write_json(self.state_path, state)
         return state
+
+    def request_sprite_sheet(
+        self,
+        *,
+        project_title: str,
+        slots: List[Dict[str, str]],
+        prompt_text: str,
+        cols: int = 3,
+        rows: int = 2,
+    ) -> Dict[str, Any]:
+        """Publish a tailored Gemini 3D Sprite Sheet prompt into Tab 2 of GlennBot Loom Studio."""
+        st = self.read_state()
+        prev = st.get("sprite_request") or {}
+        req_id = int(prev.get("req_id", 0)) + 1
+        req = {
+            "req_id": req_id,
+            "status": "waiting",  # waiting -> sliced -> approved | skipped
+            "project_title": project_title,
+            "cols": int(cols),
+            "rows": int(rows),
+            "slots": slots,
+            "prompt_text": prompt_text,
+            "sensitivity": 50,
+            "bg_mode": "",
+            "source_sheet": "",
+            "icons": [],
+            "requested_at": _now_iso(),
+        }
+        self.update_state(
+            phase="running",
+            stage="storyboard",
+            progress=32,
+            status_text="Gemini 3D Sprite Prompt ready! Copy from Tab 2, paste in Gemini & drop the generated image (or click Skip).",
+            sprite_request=req,
+        )
+        self.log(
+            f"Published Gemini 3D Sprite Sheet prompt #{req_id} ({len(slots)} custom icons). Waiting for upload or Skip in Studio UI...",
+            level="agent",
+        )
+        return req
 
     def log(self, msg: str, level: str = "info", source: Optional[str] = None) -> Dict[str, Any]:
         self.working_dir.mkdir(parents=True, exist_ok=True)
@@ -226,9 +269,28 @@ def main() -> int:
     parser.add_argument("--duration", default=None, help="Duration label (e.g. 01:44.05).")
     parser.add_argument("--resolution", default=None, help="Resolution label (e.g. 1920x1080 @ 30fps).")
     parser.add_argument("--loudness", default=None, help="Loudness label (e.g. -14.1 LUFS).")
+    parser.add_argument("--request-sprites", default=None, help="Path to JSON file with 3D icon slots to publish Gemini prompt into Studio Tab 2.")
+    parser.add_argument("--project-title", default="AI Automation Demo", help="Video title embedded in generated Gemini sprite prompt.")
+    parser.add_argument("--cols", type=int, default=3, help="Sprite grid columns (default 3).")
+    parser.add_argument("--rows", type=int, default=2, help="Sprite grid rows (default 2).")
     args = parser.parse_args()
 
     logger = StudioLogger(Path(args.project_dir), source=args.source)
+
+    if args.request_sprites:
+        from sprite_slicer import generate_gemini_sprite_prompt
+
+        slots_data = json.loads(Path(args.request_sprites).read_text(encoding="utf-8"))
+        prompt_text = generate_gemini_sprite_prompt(slots_data, project_title=args.project_title, cols=args.cols, rows=args.rows)
+        req = logger.request_sprite_sheet(
+            project_title=args.project_title,
+            slots=slots_data,
+            prompt_text=prompt_text,
+            cols=args.cols,
+            rows=args.rows,
+        )
+        print(f"SPRITE_REQ_ID: {req['req_id']}", flush=True)
+        return 0
 
     if args.error:
         logger.update_state(phase="error", status_text=args.error)

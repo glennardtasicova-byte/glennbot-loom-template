@@ -141,6 +141,27 @@ class Tilt3DSpec:
     mode: str = "auto_follow"     # "auto_follow" | "enter_settle" | "off"
 
 
+@dataclass
+class SpritePopupSpec:
+    """
+    Floating, spring-popping 3D Gemini transparent PNG sticker composited directly
+    over any screen-demo clip with neon glow halo, levitation bob, and optional label pill.
+    - Set `anchor="top_left" | "bottom_right" | "top_right"` OR set `target_x, target_y` (source pixels)
+      with `offset_dx, offset_dy` to motion-track a UI element!
+    """
+    sprite_path: Optional[Path]
+    label: Optional[str] = None
+    size: int = 122
+    anchor: Optional[str] = None  # None -> use target_x/target_y; else "top_left" | "bottom_right" | "bottom_left"
+    target_x: int = 640
+    target_y: int = 360
+    offset_dx: int = 160
+    offset_dy: int = -120
+    start_u: float = 0.14
+    end_u: float = 0.90
+    color_rgb: Tuple[int, int, int] = CYAN
+
+
 # ==============================================================================
 # 3. SOURCE-TO-VIEWPORT MOTION-TRACKING PROJECTION
 # ==============================================================================
@@ -669,3 +690,96 @@ def render_audio_waveform(
         dr.rounded_rectangle([bx, mid_y - bh, bx + bar_w, mid_y + bh], radius=bar_w // 2, fill=col)
 
     _alpha_blit_pil(frame_bgr, im, x, y, opacity=0.95)
+
+
+# ==============================================================================
+# 9. ANIMATED 3D GEMINI SPRITE POPUP OVERLAY (`SpritePopupSpec`)
+# ==============================================================================
+
+_SPRITE_PIL_CACHE: Dict[str, Image.Image] = {}
+
+
+def render_sprite_popup(
+    frame_bgr: np.ndarray,
+    spec: SpritePopupSpec,
+    u: float,
+    proj_kwargs: Dict,
+    font_loader: Callable[[str, int], ImageFont.FreeTypeFont],
+) -> None:
+    """Composite a spring-popping, gently bobbing 3D transparent Gemini icon onto a screen frame."""
+    if spec.sprite_path is None:
+        return
+    sp_path = Path(spec.sprite_path)
+    if not sp_path.is_file():
+        return
+    if u < spec.start_u or u > spec.end_u:
+        return
+
+    span = max(0.05, spec.end_u - spec.start_u)
+    local_u = (u - spec.start_u) / span
+    t_in, t_out = min(0.24, 0.14 / span), min(0.18, 0.10 / span)
+    if local_u < t_in:
+        p = local_u / max(1e-4, t_in)
+        alpha = ease_out_cubic(p)
+        scale = 0.45 + 0.55 * ease_out_back(p, overshoot=1.35)
+    elif local_u > 1.0 - t_out:
+        p = (1.0 - local_u) / max(1e-4, t_out)
+        alpha = ease_cosine(p)
+        scale = 0.85 + 0.15 * alpha
+    else:
+        alpha, scale = 1.0, 1.0
+
+    bx, by, bw, bh = proj_kwargs["box_x"], proj_kwargs["box_y"], proj_kwargs["box_w"], proj_kwargs["box_h"]
+    if spec.anchor == "top_left":
+        cx, cy = bx + 98, by + 112
+    elif spec.anchor == "bottom_right":
+        cx, cy = bx + bw - 118, by + bh - 122
+    elif spec.anchor == "bottom_left":
+        cx, cy = bx + 118, by + bh - 122
+    else:
+        tx, ty = project_src_point(spec.target_x, spec.target_y, **proj_kwargs)
+        cx = int(round(max(bx + 86, min(bx + bw - 86, tx + spec.offset_dx))))
+        cy = int(round(max(by + 86, min(by + bh - 98, ty + spec.offset_dy))))
+
+    # Gentle continuous 3D levitation bob
+    bob_y = int(round(math.sin(local_u * 2.0 * math.pi * 1.4) * 7.0))
+    cy += bob_y
+
+    cache_key = f"{sp_path}:{spec.size}"
+    base_icon = _SPRITE_PIL_CACHE.get(cache_key)
+    if base_icon is None:
+        raw_im = Image.open(sp_path).convert("RGBA")
+        raw_im.thumbnail((spec.size, spec.size), Image.Resampling.LANCZOS)
+        # Pre-bake sleek dark circular neon halo behind the 3D icon so it pops on both light and dark UIs
+        pad = 24
+        fw, fh = spec.size + pad * 2, spec.size + pad * 2
+        card = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+        glow = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+        ImageDraw.Draw(glow).ellipse([pad - 4, pad - 4, pad + spec.size + 4, pad + spec.size + 4], fill=(*spec.color_rgb, 90))
+        card = Image.alpha_composite(card, glow.filter(ImageFilter.GaussianBlur(14)))
+        ImageDraw.Draw(card).ellipse(
+            [pad, pad, pad + spec.size, pad + spec.size],
+            fill=(*SLATE_GLASS, 215), outline=(*spec.color_rgb, 210), width=2,
+        )
+        ix = pad + (spec.size - raw_im.width) // 2
+        iy = pad + (spec.size - raw_im.height) // 2
+        card.paste(raw_im, (ix, iy), raw_im)
+        _SPRITE_PIL_CACHE[cache_key] = card
+        base_icon = card
+
+    nw = max(12, int(round(base_icon.width * scale)))
+    nh = max(12, int(round(base_icon.height * scale)))
+    icon_draw = base_icon.resize((nw, nh), Image.Resampling.LANCZOS) if abs(scale - 1.0) > 0.01 else base_icon
+    _alpha_blit_pil(frame_bgr, icon_draw, cx - nw // 2, cy - nh // 2, opacity=alpha)
+
+    if spec.label:
+        f = font_loader("bold", 15)
+        dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+        bb = dummy.textbbox((0, 0), spec.label, font=f)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        pw, ph = tw + 24, th + 14
+        pill = Image.new("RGBA", (pw + 8, ph + 8), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(pill)
+        dr.rounded_rectangle([4, 4, 4 + pw, 4 + ph], radius=ph // 2, fill=(*SLATE_GLASS, 240), outline=(*spec.color_rgb, 220), width=2)
+        dr.text((16 - bb[0], 4 + (ph - th) // 2 - bb[1]), spec.label, font=f, fill=(*WHITE, 255))
+        _alpha_blit_pil(frame_bgr, pill, cx - (pw + 8) // 2, cy + spec.size // 2 + 4, opacity=alpha)

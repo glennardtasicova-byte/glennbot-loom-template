@@ -50,6 +50,7 @@ from motion_fx import (  # noqa: E402
     CalloutBadgeSpec,
     ClickRippleSpec,
     FocusBoxSpec,
+    SpritePopupSpec,
     Tilt3DSpec,
     apply_3d_perspective_tilt,
     apply_sheen_sweep,
@@ -60,6 +61,7 @@ from motion_fx import (  # noqa: E402
     render_callout_badge,
     render_click_ripple,
     render_focus_box,
+    render_sprite_popup,
 )
 from svg_motion import (  # noqa: E402
     HeadlessSvgRenderer,
@@ -219,6 +221,7 @@ class MicroClip:
     focus_boxes: List[FocusBoxSpec] = field(default_factory=list)
     click_ripples: List[ClickRippleSpec] = field(default_factory=list)
     callouts: List[CalloutBadgeSpec] = field(default_factory=list)
+    sprite_popups: List[SpritePopupSpec] = field(default_factory=list)
     svg_overlays: List = field(default_factory=list)  # List[SvgMetricOverlaySpec | SvgCheckToastSpec]
     tilt_3d: Optional[Tilt3DSpec] = None
     frame_filter: Optional[Callable[[np.ndarray, float], np.ndarray]] = None
@@ -1488,8 +1491,8 @@ def compose_studio_frame(
         for sx_b, sy_b, sbgr, sa in chrome["border_strips"]:
             alpha_blit(frame, sbgr, sa, sx_b, sy_b, 1.0)
 
-    # Motion-tracked Focus Boxes, Click Ripples & Spring Callout Badges (zero API keys!)
-    if motion_preset != "off" and (clip.focus_boxes or clip.click_ripples or clip.callouts):
+    # Motion-tracked Focus Boxes, Click Ripples, Callout Badges & 3D Gemini Sprite Popups (zero API keys!)
+    if motion_preset != "off" and (clip.focus_boxes or clip.click_ripples or clip.callouts or clip.sprite_popups):
         proj_kwargs = {
             "crop_x": pr.src_x, "crop_y": pr.src_y, "crop_w": pr.src_w, "crop_h": pr.src_h,
             "zoom": z, "fx": fx, "fy": fy,
@@ -1501,6 +1504,8 @@ def compose_studio_frame(
             render_click_ripple(frame, cr, u, proj_kwargs)
         for cb in clip.callouts:
             render_callout_badge(frame, cb, u, proj_kwargs, load_font)
+        for sp in clip.sprite_popups:
+            render_sprite_popup(frame, sp, u, proj_kwargs, load_font)
 
     wm_h, wm_w = wm_bgr.shape[:2]
     wm_x, wm_y = bx + bw - wm_w - 8, by + 8
@@ -1759,19 +1764,9 @@ def render_demo_chapter(
         u = local_fi / max(1, clip_n_frames - 1)
         src_t = mc.src_start + u * (mc.src_end - mc.src_start)
         exact_f = max(0.0, min(float(src_cache.total_frames - 1), src_t * src_cache.src_fps))
-        f0 = int(math.floor(exact_f))
-        f1 = min(src_cache.total_frames - 1, f0 + 1)
-        frac = exact_f - f0
-
-        # Smooth fractional frame interpolation (eliminates 3:2 pulldown judder on slow-mo / 60fps / scrolling!)
-        # Note: on static UI frames f0 == f1 visually, so blending keeps text 100% lossless & sharp.
-        clip_speed = (mc.src_end - mc.src_start) / max(0.05, clip_n_frames / float(fps))
-        if f1 != f0 and 0.08 < frac < 0.92 and (clip_speed < 0.96 or fps > src_cache.src_fps * 1.1):
-            b0 = _get_blurred(mc, f0, src_t)
-            b1 = _get_blurred(mc, f1, src_t)
-            blurred = cv2.addWeighted(b0, 1.0 - frac, b1, frac, 0.0)
-        else:
-            blurred = _get_blurred(mc, int(round(exact_f)), src_t)
+        # Always use exact nearest source frame on screen recordings to prevent double-exposure ghosting
+        # during discrete UI scrolls/zooms; camera zoom & pan still run silky sub-pixel INTER_CUBIC!
+        blurred = _get_blurred(mc, int(round(exact_f)), src_t)
 
         global_t = ch_global_start + g_fi / fps
         bars = waveform_sampler.sample_bars(global_t) if waveform_sampler is not None else None

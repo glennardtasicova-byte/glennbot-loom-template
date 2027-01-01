@@ -65,6 +65,7 @@ from scaffold_project import FIXED_FOLDERS, scaffold_workspace  # noqa: E402
 from studio_bridge import StudioLogger  # noqa: E402
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 DEFAULT_SESSION_FILE = Path(tempfile.gettempdir()) / "glennbot_loom_studio_session.json"
 MAX_OPEN_RANGE_CHUNK = 4 * 1024 * 1024  # 4 MB cap on open-ended Range: bytes=X- for instant browser seek
 
@@ -484,6 +485,45 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .qa-card img { width: 100%; height: 126px; object-fit: cover; display: block; }
     .qa-card span { display: block; padding: 7px 9px; font-size: 11.5px; font-family: Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+    /* Zero-API Gemini 3D Sprite Sheet Studio */
+    .card.sprite-glow { border-color: rgba(232, 121, 249, 0.60); box-shadow: 0 0 32px rgba(232, 121, 249, 0.14), 0 18px 46px rgba(0, 0, 0, 0.45); }
+    .slot-pills { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 12px; }
+    .slot-pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+      font-size: 11.8px; font-weight: 700; color: var(--text);
+      background: rgba(0, 240, 255, 0.08); border: 1px solid rgba(0, 240, 255, 0.35);
+    }
+    .slot-pill b { color: var(--cyan); }
+    .sprite-prompt {
+      width: 100%; min-height: 150px; resize: vertical; padding: 12px 14px; border-radius: 10px;
+      background: #030710; border: 1px solid rgba(0, 240, 255, 0.32); color: #E2E8F0;
+      font-family: Consolas, "Cascadia Code", monospace; font-size: 12px; line-height: 1.5;
+    }
+    .sprite-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+    .sprite-tile {
+      border-radius: 12px; overflow: hidden; border: 1px solid rgba(0, 240, 255, 0.32);
+      background: #050B14; text-align: center;
+    }
+    .sprite-checker {
+      height: 124px; display: flex; align-items: center; justify-content: center; padding: 10px;
+      background-image:
+        linear-gradient(45deg, #10192b 25%, transparent 25%),
+        linear-gradient(-45deg, #10192b 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #10192b 75%),
+        linear-gradient(-45deg, transparent 75%, #10192b 75%);
+      background-size: 18px 18px; background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+      background-color: #080f1d;
+    }
+    .sprite-checker img { max-width: 100%; max-height: 100%; object-fit: contain; filter: drop-shadow(0 4px 12px rgba(0,0,0,0.6)); }
+    .sprite-tile-lbl { padding: 7px 8px; font-size: 11.5px; font-weight: 700; color: var(--sub); border-top: 1px solid rgba(148,163,184,0.16); }
+    .sprite-tile-lbl small { display: block; font-size: 10.5px; color: var(--muted); font-weight: 500; margin-top: 2px; }
+    .sens-bar {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      margin-top: 12px; padding: 10px 14px; border-radius: 10px;
+      background: rgba(5, 11, 20, 0.85); border: 1px solid var(--border); font-size: 12.5px; color: var(--sub);
+    }
+    .sens-bar input[type="range"] { flex: 1; min-width: 140px; accent-color: var(--cyan); }
+
     /* Video Player Delivery */
     .video-shell {
       position: relative; border-radius: 16px; overflow: hidden;
@@ -703,6 +743,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
                 </label>
               </div>
             </div>
+            <div style="margin-top:10px;">
+              <label style="display:flex; align-items:center; gap:10px; cursor:pointer; padding:11px 14px; border-radius:10px; border:1px solid rgba(232,121,249,0.42); background:rgba(232,121,249,0.07); width:100%; font-size:13px; color:var(--text);">
+                <input type="checkbox" id="enableSpriteSheetChk" name="enable_sprite_sheet" checked style="accent-color:#E879F9; width:16px; height:16px;" />
+                <span><strong>Gemini 3D Sprite Sheet Studio (Zero-API)</strong> — After analyzing your video, generate a copy-paste prompt for free Gemini web so you can drop 1 custom 3D icon sheet for Motion Graphics (or click Skip anytime).</span>
+              </label>
+            </div>
           </div>
         </div>
 
@@ -748,6 +794,43 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div class="big-progress"><div class="big-progress-fill" id="bigProgFill"></div></div>
         <div style="font-size:13px; color:var(--sub);" id="liveStatusText">Waiting for intake submission...</div>
+      </div>
+
+      <!-- ZERO-API GEMINI 3D SPRITE SHEET STUDIO CARD -->
+      <div class="card sprite-glow" id="spriteStudioCard" style="display:none;">
+        <div class="card-head">
+          <div class="card-title"><span class="step-badge" style="background:rgba(232,121,249,0.14); border-color:rgba(232,121,249,0.55); color:#F0ABFC;">Zero-API 3D Icons</span> Gemini Sprite Sheet Studio</div>
+          <span class="status-pill" id="spriteStatusPill"><span class="dot cyan" id="spriteStatusDot"></span><span id="spriteStatusTxt">Waiting for Gemini Image</span></span>
+        </div>
+        <p class="card-desc">1) Click <strong>Copy Prompt for Gemini</strong> &rarr; 2) Paste into free <strong>Gemini Web</strong> to generate 1 single 3&times;2 3D icon sheet &rarr; 3) Drop that image below to auto-slice transparent 3D motion graphics!</p>
+
+        <div class="slot-pills" id="spriteSlotPills"></div>
+
+        <textarea class="sprite-prompt" id="spritePromptBox" readonly></textarea>
+        <div class="btn-row" style="margin-top:10px; margin-bottom:14px;">
+          <button type="button" class="btn primary-grad" id="copySpritePromptBtn">Copy Prompt for Gemini</button>
+          <a class="btn" href="https://gemini.google.com/app" target="_blank" rel="noopener">Open Gemini Web &#8599;</a>
+          <button type="button" class="btn secondary" id="skipSpritesBtn">Skip &mdash; Use Built-In Vector Icons</button>
+        </div>
+
+        <div class="dropzone" id="spriteDropzone" style="padding:18px 16px;">
+          <div><strong>Drop your generated Gemini Sprite Sheet here</strong> (PNG / JPG / WEBP) or click to browse</div>
+          <div style="font-size:12px; color:var(--muted); margin-top:4px;">Python automatically detects the 3&times;2 grid gutters, removes the background &amp; preserves neon 3D glow — zero API keys!</div>
+          <input type="file" id="spriteFileInput" accept=".png,.jpg,.jpeg,.webp" style="display:none;" />
+        </div>
+
+        <div id="spritePreviewSection" style="display:none;">
+          <div class="sens-bar">
+            <span><strong>Transparent Matte Preview</strong> (<span id="spriteBgMeta">auto</span>) &bull; Edge Cleanup:</span>
+            <input type="range" id="spriteSensSlider" min="10" max="85" value="50" />
+            <span id="spriteSensVal" style="font-weight:800; color:var(--cyan); min-width:28px;">50</span>
+            <button type="button" class="btn secondary" id="resliceSpritesBtn">Re-Slice</button>
+          </div>
+          <div class="sprite-grid" id="spritePreviewGrid"></div>
+          <div class="btn-row" style="margin-top:14px;">
+            <button type="button" class="btn emerald" id="approveSpritesBtn" style="padding:12px 22px; font-size:14px;">&#10003; Approve 3D Icons &amp; Start Rendering</button>
+          </div>
+        </div>
       </div>
 
       <div class="card">
@@ -834,6 +917,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       loadedVideoKey: "",
       outputMeta: null,
       qaSig: "",
+      spriteSig: "",
+      notifiedSpriteReqId: 0,
       pollFailures: 0,
     };
 
@@ -1073,6 +1158,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         motion_preset: fd.get("motion_preset") || "ae_svg",
         target_fps: parseInt(fd.get("target_fps") || "30", 10),
         show_waveform: document.getElementById("showWaveformChk").checked,
+        enable_sprite_sheet: document.getElementById("enableSpriteSheetChk").checked,
         title_mode: fd.get("title_mode"),
         custom_title: (fd.get("custom_title") || "").toString().trim(),
         custom_cta: (fd.get("custom_cta") || "").toString().trim(),
@@ -1092,6 +1178,136 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const txt = app.allLogs.map((l) => `[${l.ts}] [${l.source}] ${l.msg}`).join("\n");
       copyText(txt || "No logs yet.", "Console logs");
     });
+
+    // ---- Zero-API Gemini 3D Sprite Sheet Studio handlers ----
+    const spriteDz = document.getElementById("spriteDropzone");
+    const spriteFi = document.getElementById("spriteFileInput");
+    const spriteSensSlider = document.getElementById("spriteSensSlider");
+    spriteSensSlider.addEventListener("input", () => {
+      document.getElementById("spriteSensVal").textContent = spriteSensSlider.value;
+    });
+    document.getElementById("copySpritePromptBtn").addEventListener("click", () => {
+      copyText(document.getElementById("spritePromptBox").value, "Gemini 3D Sprite Prompt");
+    });
+    spriteDz.addEventListener("click", () => spriteFi.click());
+    spriteDz.addEventListener("dragover", (e) => { e.preventDefault(); spriteDz.classList.add("dragover"); });
+    spriteDz.addEventListener("dragleave", () => spriteDz.classList.remove("dragover"));
+    spriteDz.addEventListener("drop", (e) => {
+      e.preventDefault(); spriteDz.classList.remove("dragover");
+      if (e.dataTransfer.files && e.dataTransfer.files.length) uploadSpriteSheet(e.dataTransfer.files[0]);
+    });
+    spriteFi.addEventListener("change", () => {
+      if (spriteFi.files && spriteFi.files.length) uploadSpriteSheet(spriteFi.files[0]);
+      spriteFi.value = "";
+    });
+
+    async function uploadSpriteSheet(file) {
+      showError("");
+      toast("Slicing 3D Sprite Sheet & extracting transparency...");
+      try {
+        const res = await fetch("/api/sprites/upload", {
+          method: "POST",
+          headers: {
+            "X-Filename": encodeURIComponent(file.name),
+            "X-Sensitivity": spriteSensSlider.value,
+          },
+          body: file,
+        });
+        const data = await res.json();
+        if (!res.ok) { showError(data.error || "Sprite slicing failed."); return; }
+        toast(`Sliced ${data.icons.length} transparent 3D icons!`);
+        app.spriteSig = "";
+        pollState();
+      } catch (e) {
+        showError("Could not upload sprite sheet.");
+      }
+    }
+
+    document.getElementById("resliceSpritesBtn").addEventListener("click", async () => {
+      showError("");
+      const res = await fetch("/api/sprites/reslice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sensitivity: parseInt(spriteSensSlider.value, 10) }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showError(data.error || "Re-slice failed."); return; }
+      toast("Re-sliced icons with sensitivity " + spriteSensSlider.value);
+      app.spriteSig = "";
+      pollState();
+    });
+
+    async function decideSprites(action) {
+      showError("");
+      const res = await fetch("/api/sprites/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showError(data.error || "Could not submit sprite decision."); return; }
+      toast(action === "approve" ? "3D Icons Approved! Antigravity is rendering now..." : "Skipped custom sprites — using built-in vector icons...");
+      app.spriteSig = "";
+      pollState();
+    }
+    document.getElementById("approveSpritesBtn").addEventListener("click", () => decideSprites("approve"));
+    document.getElementById("skipSpritesBtn").addEventListener("click", () => decideSprites("skip"));
+
+    function renderSpriteStudio(req) {
+      const card = document.getElementById("spriteStudioCard");
+      if (!req || !req.req_id) { card.style.display = "none"; return; }
+      card.style.display = "block";
+
+      if (req.status === "waiting" && app.notifiedSpriteReqId !== req.req_id) {
+        app.notifiedSpriteReqId = req.req_id;
+        toast("Gemini 3D Sprite Prompt ready in Tab 2!");
+        if (app.activeTab === "setup") switchTab("logs");
+      }
+
+      const sig = JSON.stringify([req.req_id, req.status, req.sensitivity, req.bg_mode, (req.icons || []).map((x) => x.filename + ":" + x.opaque_pct)]);
+      if (sig === app.spriteSig) return;
+      app.spriteSig = sig;
+
+      document.getElementById("spritePromptBox").value = req.prompt_text || "";
+      const pills = document.getElementById("spriteSlotPills");
+      pills.innerHTML = "";
+      (req.slots || []).forEach((s, i) => {
+        const sp = document.createElement("span");
+        sp.className = "slot-pill";
+        sp.innerHTML = `<b>#${i + 1}</b> ${s.label || s.key}`;
+        pills.appendChild(sp);
+      });
+
+      const dot = document.getElementById("spriteStatusDot");
+      const txt = document.getElementById("spriteStatusTxt");
+      if (req.status === "approved") { dot.className = "dot"; txt.textContent = "Approved — Rendering with 3D Icons"; }
+      else if (req.status === "skipped") { dot.className = "dot amber"; txt.textContent = "Skipped — Using Built-In SVG"; }
+      else if (req.status === "sliced") { dot.className = "dot"; txt.textContent = `${(req.icons || []).length} Icons Sliced — Ready to Approve`; }
+      else { dot.className = "dot cyan"; txt.textContent = "Waiting for Gemini Sprite Sheet"; }
+
+      const prevSec = document.getElementById("spritePreviewSection");
+      const icons = req.icons || [];
+      if (icons.length > 0) {
+        prevSec.style.display = "block";
+        document.getElementById("spriteBgMeta").textContent = `${req.bg_mode || "auto"} bg`;
+        if (document.activeElement !== spriteSensSlider && req.sensitivity) {
+          spriteSensSlider.value = req.sensitivity;
+          document.getElementById("spriteSensVal").textContent = req.sensitivity;
+        }
+        const grid = document.getElementById("spritePreviewGrid");
+        grid.innerHTML = "";
+        const ts = Date.now();
+        icons.forEach((ic) => {
+          const tile = document.createElement("div");
+          tile.className = "sprite-tile";
+          tile.innerHTML = `<div class="sprite-checker"><img src="/media/sprites/${encodeURIComponent(ic.filename)}?t=${ts}" alt="${ic.label}" /></div><div class="sprite-tile-lbl">#${ic.index} ${ic.label}<small>${ic.key} &bull; ${ic.opaque_pct}% solid</small></div>`;
+          grid.appendChild(tile);
+        });
+        document.getElementById("approveSpritesBtn").style.display = req.status === "approved" ? "none" : "inline-flex";
+      } else {
+        prevSec.style.display = "none";
+      }
+    }
     document.getElementById("copyVideoPathBtn").addEventListener("click", () => { if (app.outputMeta) copyText(app.outputMeta.video_path, "Video file path"); });
     document.getElementById("copyFolderPathBtn").addEventListener("click", () => { if (app.outputMeta) copyText(app.outputMeta.output_dir, "Output folder path"); });
     document.getElementById("openOutputSelectBtn").addEventListener("click", async () => {
@@ -1239,6 +1455,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         document.getElementById("bigProgFill").style.width = `${pct}%`;
         document.getElementById("liveStatusText").textContent = st.status_text || "Waiting...";
         renderStepper(st.stage || "intake", phase);
+        renderSpriteStudio(st.sprite_request || null);
         renderLogs(data.logs || []);
         renderQaGallery(data.qa_previews || []);
         renderFinalVideo(st.output || data.fallback_output || null);
@@ -1482,6 +1699,21 @@ def run_studio_server(
                 self._stream_file_with_range(srt_p, "text/plain; charset=utf-8", head_only=head_only, download_name=srt_p.name)
                 return
 
+            if path.startswith("/media/sprites/"):
+                pdir: Optional[Path] = state["project_dir"]
+                if pdir is None:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                fname = Path(unquote(path[len("/media/sprites/") :])).name
+                sp_root = (pdir / "02_brand_assets" / "ai_sprites").resolve()
+                img_p = (sp_root / fname).resolve()
+                if sp_root not in img_p.parents or not img_p.is_file():
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                ctype = mimetypes.guess_type(img_p.name)[0] or "image/png"
+                self._stream_file_with_range(img_p, ctype, head_only=head_only)
+                return
+
             if path.startswith("/media/qa/"):
                 pdir: Optional[Path] = state["project_dir"]
                 if pdir is None:
@@ -1683,6 +1915,7 @@ def run_studio_server(
                     "motion_preset": payload.get("motion_preset", "ae_svg"),
                     "target_fps": int(payload.get("target_fps", 30)),
                     "show_waveform": bool(payload.get("show_waveform", True)),
+                    "enable_sprite_sheet": bool(payload.get("enable_sprite_sheet", True)),
                     "title_mode": payload.get("title_mode", "auto"),
                     "custom_title": str(payload.get("custom_title", "")).strip(),
                     "custom_cta": str(payload.get("custom_cta", "")).strip(),
@@ -1707,6 +1940,132 @@ def run_studio_server(
                 state["intake_config_path"] = str(config_out)
                 write_session()
                 self._send_json({"ok": True, "submission_id": state["submission_id"], "config_path": str(config_out), "saved": saved})
+                return
+
+            if path == "/api/sprites/upload":
+                pdir: Optional[Path] = state["project_dir"]
+                if pdir is None:
+                    self._send_json({"error": "No active project folder selected."}, HTTPStatus.BAD_REQUEST)
+                    return
+                fname = sanitize_filename(self.headers.get("X-Filename", "gemini_sprites.png"))
+                ext = Path(fname).suffix.lower()
+                if ext not in IMAGE_EXTS:
+                    self._send_json({"error": f"Unsupported image format: {fname}. Use PNG, JPG, or WEBP."}, HTTPStatus.BAD_REQUEST)
+                    return
+                clen = int(self.headers.get("Content-Length", "0"))
+                if clen <= 0:
+                    self._send_json({"error": "Empty sprite image upload."}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    sens = max(0, min(100, int(self.headers.get("X-Sensitivity", "50"))))
+                except ValueError:
+                    sens = 50
+
+                sp_dir = pdir / "02_brand_assets" / "ai_sprites"
+                sp_dir.mkdir(parents=True, exist_ok=True)
+                raw_sheet = sp_dir / f"raw_sprite_sheet{ext}"
+                remaining = clen
+                with open(raw_sheet, "wb") as out_f:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        remaining -= len(chunk)
+
+                try:
+                    from sprite_slicer import DEFAULT_SLOTS_GENERIC, slice_sprite_sheet
+
+                    lg = StudioLogger(pdir, source="Sprites")
+                    st = lg.read_state()
+                    req = dict(st.get("sprite_request") or {})
+                    slots = req.get("slots") or DEFAULT_SLOTS_GENERIC
+                    cols = int(req.get("cols", 3))
+                    rows = int(req.get("rows", 2))
+                    manifest = slice_sprite_sheet(raw_sheet, sp_dir, slots=slots, cols=cols, rows=rows, sensitivity=sens)
+                    req.update({
+                        "req_id": int(req.get("req_id", 1)),
+                        "status": "sliced",
+                        "cols": cols,
+                        "rows": rows,
+                        "slots": slots,
+                        "sensitivity": sens,
+                        "bg_mode": manifest["bg_mode"],
+                        "source_sheet": str(raw_sheet),
+                        "icons": manifest["icons"],
+                    })
+                    lg.update_state(sprite_request=req, status_text=f"Sliced {len(manifest['icons'])} transparent 3D icons — preview & click Approve in Tab 2!")
+                    lg.log(f"Auto-sliced Gemini Sprite Sheet ({manifest['bg_mode']} bg, sens={sens}) -> {len(manifest['icons'])} transparent 3D PNGs.", level="success")
+                    self._send_json({"ok": True, "manifest": manifest, "icons": manifest["icons"]})
+                except Exception as exc:
+                    self._send_json({"error": f"Sprite slicing failed: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+
+            if path == "/api/sprites/reslice":
+                pdir = state["project_dir"]
+                if pdir is None:
+                    self._send_json({"error": "No active project folder."}, HTTPStatus.BAD_REQUEST)
+                    return
+                body = read_json()
+                sens = max(0, min(100, int(body.get("sensitivity", 50))))
+                lg = StudioLogger(pdir, source="Sprites")
+                st = lg.read_state()
+                req = dict(st.get("sprite_request") or {})
+                src_sheet = Path(req.get("source_sheet", ""))
+                if not src_sheet.is_file():
+                    self._send_json({"error": "Upload a sprite sheet image first."}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    from sprite_slicer import slice_sprite_sheet
+
+                    sp_dir = pdir / "02_brand_assets" / "ai_sprites"
+                    manifest = slice_sprite_sheet(
+                        src_sheet, sp_dir,
+                        slots=req.get("slots"),
+                        cols=int(req.get("cols", 3)),
+                        rows=int(req.get("rows", 2)),
+                        sensitivity=sens,
+                    )
+                    req.update({"status": "sliced", "sensitivity": sens, "bg_mode": manifest["bg_mode"], "icons": manifest["icons"]})
+                    lg.update_state(sprite_request=req)
+                    lg.log(f"Re-sliced 3D Sprite Sheet with sensitivity={sens} ({manifest['bg_mode']} bg).", level="info")
+                    self._send_json({"ok": True, "icons": manifest["icons"]})
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+
+            if path == "/api/sprites/decide":
+                pdir = state["project_dir"]
+                if pdir is None:
+                    self._send_json({"error": "No active project folder."}, HTTPStatus.BAD_REQUEST)
+                    return
+                body = read_json()
+                action = str(body.get("action", "")).strip().lower()
+                if action not in ("approve", "skip"):
+                    self._send_json({"error": "Action must be 'approve' or 'skip'."}, HTTPStatus.BAD_REQUEST)
+                    return
+                lg = StudioLogger(pdir, source="Sprites")
+                st = lg.read_state()
+                req = dict(st.get("sprite_request") or {})
+                if action == "approve" and not req.get("icons"):
+                    self._send_json({"error": "Upload a Gemini sprite sheet before approving."}, HTTPStatus.BAD_REQUEST)
+                    return
+                new_status = "approved" if action == "approve" else "skipped"
+                req["status"] = new_status
+                req["decided_at"] = datetime.now(timezone.utc).isoformat()
+                if action == "skip":
+                    # Remove any leftover manifest so build script cleanly falls back to built-in SVG icons
+                    m_file = pdir / "02_brand_assets" / "ai_sprites" / "sprites_manifest.json"
+                    if m_file.exists():
+                        m_file.unlink(missing_ok=True)
+                msg = (
+                    f"Approved {len(req.get('icons', []))} custom 3D Gemini icons — resuming render!"
+                    if action == "approve"
+                    else "Skipped custom sprite sheet — continuing with built-in After Effects SVG icons."
+                )
+                lg.update_state(sprite_request=req, status_text=msg)
+                lg.log(msg, level="success" if action == "approve" else "info")
+                self._send_json({"ok": True, "status": new_status})
                 return
 
             if path == "/api/shutdown":
@@ -1764,6 +2123,30 @@ def wait_for_intake(session_file: Path, after_submission: int = 0, timeout_sec: 
     return 1
 
 
+def wait_for_sprites(project_dir: Path, req_id: int = 1, timeout_sec: int = 1800) -> int:
+    """Wait passively until the user Approves sliced 3D Gemini sprites or clicks Skip in Tab 2."""
+    state_p = project_dir.resolve() / "05_working_files" / "studio_state.json"
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        if state_p.exists():
+            try:
+                st = json.loads(state_p.read_text(encoding="utf-8"))
+                req = st.get("sprite_request") or {}
+                if int(req.get("req_id", 0)) >= req_id and req.get("status") in ("approved", "skipped"):
+                    print(f"SPRITE_DECISION: {req['status']}", flush=True)
+                    print(f"SPRITE_REQ_ID: {req['req_id']}", flush=True)
+                    manifest_p = project_dir.resolve() / "02_brand_assets" / "ai_sprites" / "sprites_manifest.json"
+                    if req["status"] == "approved" and manifest_p.is_file():
+                        print(f"SPRITES_MANIFEST: {manifest_p}", flush=True)
+                        print(manifest_p.read_text(encoding="utf-8"), flush=True)
+                    return 0
+            except Exception:
+                pass
+        time.sleep(0.5)
+    print("WAIT_SPRITES_TIMEOUT", file=sys.stderr)
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="GlennBot Loom Studio — All-in-One Local HTML UI.")
     parser.add_argument("--project-dir", default=None, help="Optional initial separate local project folder.")
@@ -1772,12 +2155,18 @@ def main() -> int:
     parser.add_argument("--session-file", default=str(DEFAULT_SESSION_FILE), help="Path to Studio session JSON.")
     parser.add_argument("--wait-intake", action="store_true", help="Wait until the user submits a new intake form, then exit 0.")
     parser.add_argument("--after-submission", type=int, default=0, help="Only wake up for submission_id strictly greater than this value (for Edit New Video loop).")
-    parser.add_argument("--timeout", type=int, default=1800, help="Timeout in seconds for --wait-intake.")
+    parser.add_argument("--wait-sprites", action="store_true", help="Wait until user Approves or Skips Gemini 3D Sprite Sheet in Tab 2.")
+    parser.add_argument("--req-id", type=int, default=1, help="Sprite request ID to wait on for --wait-sprites.")
+    parser.add_argument("--timeout", type=int, default=1800, help="Timeout in seconds for --wait-intake / --wait-sprites.")
     args = parser.parse_args()
 
     sf = Path(args.session_file)
     if args.wait_intake:
         return wait_for_intake(sf, after_submission=args.after_submission, timeout_sec=args.timeout)
+    if args.wait_sprites:
+        if not args.project_dir:
+            raise SystemExit("--wait-sprites requires --project-dir")
+        return wait_for_sprites(Path(args.project_dir), req_id=args.req_id, timeout_sec=args.timeout)
 
     pdir = Path(args.project_dir) if args.project_dir else None
     return run_studio_server(pdir, port=args.port, open_browser=not args.no_open, session_file=sf)

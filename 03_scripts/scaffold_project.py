@@ -31,6 +31,7 @@ FIXED_FOLDERS = [
 SCRIPTS_TO_COPY = [
     "studio_bridge.py",
     "studio_app.py",
+    "sprite_slicer.py",
     "motion_fx.py",
     "svg_motion.py",
     "intake_form.py",
