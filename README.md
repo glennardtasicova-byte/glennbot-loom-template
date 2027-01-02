@@ -42,10 +42,14 @@ pip install -r requirements.txt
 ```
 
 ### 2. Launch the All-in-One GlennBot Loom Studio UI (Recommended)
-Run the zero-dependency local web studio from this repo — it stays open across the entire lifecycle (**Target Folder Picker → Raw Video Drop-in → Intake Form → Live Progress & Logs → Built-In Playable 1080p Video Player + Copy Path / Open Folder**):
+Works natively with **Antigravity**, **Claude Code** (via bundled `CLAUDE.md` + `.claude/skills/loom-video-brand-editor/SKILL.md`), or standalone CLI — stays open across the entire lifecycle (**Target Folder Picker → Raw Video Drop-in → Intake Form → Live Progress & Logs → Built-In Playable 1080p Video Player + Copy Path / Open Folder**):
 
 ```bash
+# Foreground (standalone / Antigravity daemon)
 python 03_scripts/studio_app.py
+
+# Detached background launcher (recommended for Claude Code / CLI agents — prints STUDIO_URL & PID and returns immediately!)
+python 03_scripts/studio_app.py --detach
 ```
 
 1. **Tab 1 — Setup & Intake:** Browse or paste a **separate local folder** outside this GitHub repo → click **Initialize 6 Folders** (scaffolds all 6 fixed folders + copies brand assets & scripts without `.git/`) → drop or upload your raw recording into `01_raw_video/` → pick **Full Autopilot** or custom Q2–Q7 options → click **Save & Start Editing**.

@@ -2147,11 +2147,61 @@ def wait_for_sprites(project_dir: Path, req_id: int = 1, timeout_sec: int = 1800
     return 1
 
 
+def launch_detached_server(
+    project_dir: Optional[Path],
+    port: int,
+    open_browser: bool,
+    session_file: Path,
+) -> int:
+    """Spawn studio_app.py as a cross-platform OS-detached daemon (ideal for Claude Code / CLI agents)."""
+    sf = session_file.resolve()
+    sf.parent.mkdir(parents=True, exist_ok=True)
+    if sf.exists():
+        sf.unlink(missing_ok=True)
+    cmd = [sys.executable, "-u", str(Path(__file__).resolve()), "--port", str(port), "--session-file", str(sf)]
+    if project_dir is not None:
+        cmd += ["--project-dir", str(project_dir)]
+    if not open_browser:
+        cmd.append("--no-open")
+    popen_kw: Dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        popen_kw["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
+    else:
+        popen_kw["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **popen_kw)
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        if sf.exists():
+            try:
+                d = json.loads(sf.read_text(encoding="utf-8"))
+                if d.get("url"):
+                    print(f"STUDIO_URL: {d['url']}", flush=True)
+                    print(f"STUDIO_SESSION: {sf}", flush=True)
+                    print(f"STUDIO_PID: {proc.pid}", flush=True)
+                    return 0
+            except Exception:
+                pass
+        if proc.poll() is not None:
+            break
+        time.sleep(0.15)
+    print("ERROR: Detached Studio server failed to start within 10s.", file=sys.stderr)
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="GlennBot Loom Studio — All-in-One Local HTML UI.")
     parser.add_argument("--project-dir", default=None, help="Optional initial separate local project folder.")
     parser.add_argument("--port", type=int, default=0, help="HTTP port (0 = auto-pick free port).")
     parser.add_argument("--no-open", action="store_true", help="Do not auto-open the system browser.")
+    parser.add_argument("--detach", action="store_true", help="Launch server detached in the background, print STUDIO_URL & PID, and exit 0.")
     parser.add_argument("--session-file", default=str(DEFAULT_SESSION_FILE), help="Path to Studio session JSON.")
     parser.add_argument("--wait-intake", action="store_true", help="Wait until the user submits a new intake form, then exit 0.")
     parser.add_argument("--after-submission", type=int, default=0, help="Only wake up for submission_id strictly greater than this value (for Edit New Video loop).")
@@ -2169,6 +2219,8 @@ def main() -> int:
         return wait_for_sprites(Path(args.project_dir), req_id=args.req_id, timeout_sec=args.timeout)
 
     pdir = Path(args.project_dir) if args.project_dir else None
+    if args.detach:
+        return launch_detached_server(pdir, port=args.port, open_browser=not args.no_open, session_file=sf)
     return run_studio_server(pdir, port=args.port, open_browser=not args.no_open, session_file=sf)
 
 
